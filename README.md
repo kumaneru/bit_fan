@@ -58,7 +58,8 @@ bitfan.id 的离线同步工具：登录一次后长期复用登录态，把关�
 | 命令 | 说明 |
 |---|---|
 | （无参数 / 双击 exe） | 按 `config.yaml` 的 `live`：只同步一次，或进入保活监控 |
-| `live [--interval 3m]` | 保活监控：循环同步 + 续期登录态，`Ctrl+C` 退出（显式执行时总是保活） |
+| `live [--interval 3m]` | 保活监控：循环同步 + 续期登录态，`Ctrl+C` 退出（显式执行时总是保活）；检测到开播自动录制 |
+| `record [--direct] [--max-duration 30s] [--replay-wait 15m]` | 立即录制当前正在直播的直播，同时抓评论与打赏 |
 | `login [--email --password --save]` | 登录一次，保存会话 |
 | `status [--offline]` | 登录状态、代理、默认模式、数据库与媒体目录概况 |
 | `logout` | 清除本地会话（不动 `config.yaml` 的账号密码） |
@@ -72,6 +73,8 @@ bitfan.id 的离线同步工具：登录一次后长期复用登录态，把关�
 | `--media-dir DIR` | 媒体根目录，覆盖 `config.yaml` |
 | `--live` / `--no-live` | 本次运行强制保活 / 强制只同步一次（不写回 config） |
 | `--interval 1m` | 保活间隔，配合 `--live` 使用；非保活路径传它会报错 |
+| `--no-record` | 关闭自动录制（保活监控时不再自动录开播） |
+| `--browser PATH` | 指定录制用的浏览器可执行文件（默认自动查找 Edge / Chrome） |
 | `--debug` | 打印请求与 SQL 日志 |
 
 ## 配置（config.yaml）
@@ -114,6 +117,31 @@ live: false                        # 双击 exe 时是否进入保活监控；fa
   但检测到会员等级提升或記事被新解锁时会强制导出一次。
 - `Ctrl+C` 优雅退出。
 
+## 直播录制
+
+| 场景 | 行为 |
+|---|---|
+| 保活监控（`live`） | 额外每 20 秒轮询一次开播，发现新开播的直播**自动开始录制**，下播自动收尾 |
+| 只同步一次（`live: false`） | 同步完若检测到正在直播，**询问是否录制**（y/n） |
+| `bit_fan record` | 立即录制当前正在直播的直播 |
+
+录制方式按流的类型自动选择：
+
+| 直播类型 | 录制方式 |
+|---|---|
+| 直播中 · Agora WebRTC（电台 `RadioBroadcasting` 等） | 用本机 **Edge / Chrome 无头模式**录制：注入登录 cookie，hook `RTCPeerConnection` 抓远端音视频轨，浏览器内 `MediaRecorder` 编码（优先 `audio/mp4` → `.m4a`）。**不需要 ffmpeg，也不需要安装任何依赖** |
+| 直播中 · Vimeo 型 | 直接拉 HLS（有 `ffmpeg` 用 ffmpeg，否则用内置分片下载），**不依赖浏览器** |
+| 已下播 · 有回放 | 回放直链直接下载，或用 `yt-dlp` / HLS 抓取，**不依赖浏览器** |
+
+- 录制文件：`media_dir/<fc 名>/live/yyyyMMdd_HHmmss_<直播标题>.<扩展名>`
+- **评论与打赏**：录制期间每 25 秒抓一次 `broadcasting_comments`，落库并导出到
+  `live/yyyyMMdd_HHmmss_<直播标题>.html`（打赏带金额标记，列表页有汇总）
+- **不能回溯**：Agora 直播流没有回放缓冲，录制只能覆盖「开始录之后」的部分。
+  因此下播后会自动再查一次回放，可用就整段补抓（`--replay-wait` 控制等待时长，默认 15 分钟），
+  直播那段保留为部分录制。
+- 录制期间不要关闭终端；`Ctrl+C` 会优雅收尾（等浏览器吐完最后一块再落盘）。
+- 找不到浏览器时录制会明确报错并跳过，不影响同步。
+
 ## 产物：离线网页
 
 同步完成后直接双击 `index.html` 就能离线浏览，从总入口进到各 fc 的聊天室与記事。
@@ -130,6 +158,10 @@ bit_fan/                          ← media_dir 默认就是这里
     chatrooms/
       index.html                  该 fc 的聊天室列表
       <聊天室名>/index.html        聊天预览网页
+    live/
+      index.html                  该 fc 的直播列表（评论数 / 打赏汇总 / 录制文件）
+      yyyyMMdd_HHmmss_<标题>.html  单场直播的评论与打赏
+      yyyyMMdd_HHmmss_<标题>.m4a   录制文件（扩展名随实际编码而定）
     chat_images/                  聊天记录里的所有图片
     owner_images/                 fc 主本人发的图片（额外一份独立副本）
 ```
@@ -147,6 +179,12 @@ bit_fan/                          ← media_dir 默认就是这里
 - 顶部可切换聊天室、按日期跳转、跳到最新、关键字搜索（点结果定位到上下文）、
   「只看 fc 主」过滤；支持 `Ctrl+F` 与 `Esc`。
 - 每个页面都是自包含单文件（内联 CSS/JS），支持深色模式。
+
+**直播页面**
+
+- 列表页汇总每场直播的评论数、打赏笔数与金额、录制文件与完整回放。
+- 单场页按时间列出评论与打赏：头像 / 昵称 / 时间 / 点赞数，打赏带金额标记，
+  「我」与「fc 主」分别标注；未授权的直播有醒目提醒。
 
 **媒体文件**
 
@@ -207,7 +245,7 @@ bit_fan/                          ← media_dir 默认就是这里
 
 SQLite（`bit_fan.db`，纯 Go 驱动，无需 CGO），表：
 `owners` / `member_courses` / `articles` / `chatrooms` / `chats` /
-`chat_contents` / `media` / `sync_state`。
+`chat_contents` / `media` / `sync_state` / `broadcastings` / `broadcast_comments`。
 原始 JSON 也一并保存，便于以后补字段。
 
 ## 构建与分发
@@ -217,6 +255,8 @@ go build -o bit_fan.exe .
 ```
 
 依赖：`gorm.io/gorm`、`github.com/glebarez/sqlite`（无 CGO）、`gopkg.in/yaml.v3`。
+录制功能**不引入任何新依赖**——WebSocket 与 CDP 客户端都用标准库手写，
+所以仍然是单文件 EXE；`ffmpeg` / `yt-dlp` 只是可选增强，装了会自动用上。
 
 **分发时只发 `bit_fan.exe` 即可**（单文件约 17 MB，HTML 模板都在代码里），
 对方放到一个可写文件夹里首次运行会自动生成 `config.yaml`、`session.json`、`bit_fan.db`。

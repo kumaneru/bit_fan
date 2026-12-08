@@ -587,28 +587,89 @@ GET  /oauth/authorize?client_id=...&redirect_uri=bitfanuser%3A%2F%2Flogin
 > 这里的路径参数是 `fanclub.subdomain_name`（如 `example-b`），
 > 与 `feed_contents` 用的 `stock.code` 不同。
 
-响应：
-
-```json
-{
-  "broadcastings": [],
-  "meta": {"current_page": 1, "next_page": 0, "prev_page": 0,
-           "total_pages": 0, "total_count": 0}
-}
-```
-
-offset 式分页（`page` + `per`）。
+参数：`page`、`per`（offset 式分页）。
+响应 `{"broadcastings": [...], "meta": {...}}`，元素结构与 `now_on_air` 完全相同
+（实测：直播进行中时列表会包含当前这场；已结束但留有回放的场次也在列表里）。
 
 ### ライブ配信（当前直播中）：GET /fanclubs/{subdomain_slug}/broadcastings/now_on_air
 
+`{"broadcasting": null}` 表示当前无直播；有值时的结构（实测）：
+
+| 字段 | 说明 |
+|---|---|
+| `id` | 数字 ID（**不能**用于取详情，详情必须用 `url_token`） |
+| `url_token` / `url` | 直播页 `https://{sub}.bitfan.id/broadcastings/{url_token}` |
+| `guest_url_token` | 存在但不可用（API 与网页路径均 404） |
+| `title` / `description` | 标题 / 说明 |
+| `type` | `RadioBroadcasting`（电台）/ `VimeoBroadcasting` / `AgoraBroadcasting` / `AgoraMediaGatewayBroadcasting` |
+| `status` / `status_name` | `on_air` / `配信中` |
+| `scheduled_start_datetime` / `actual_start_datetime` | 带 `+09:00` 偏移 |
+| `disclosure_scope` / `disclosure_scope_code` | 与記事同一套 scope（付费直播形如 `bitfan_course_<id>`） |
+| `authorized` | 当前账号是否已授权观看（未授权时播放器不渲染） |
+| `thumbnail` / `original_thumbnail` | S3 地址，扩展名可能是占位 `.xxx`，实测为 JPEG |
+| `broadcasting_archive` | 回放信息，见下表 |
+| `host_ids` | 仅详情接口返回 |
+| `tippable` / `pro_course_data` / `permitted_platform` / `orientation` / `currently_active_campaign_code` / `view_count_displayable` | 其余元信息 |
+
+`broadcasting_archive`（回放）：
+
+| 字段 | 说明 |
+|---|---|
+| `upload_status` | `init` 表示回放尚未生成 |
+| `show_status` / `show_start_datetime` / `show_end_datetime` | 回放展示信息 |
+| `url` / `src_url` | 回放地址（生成后才有） |
+| `audioUrl` | 电台型回放音频直链（驼峰写法，与下划线字段混用） |
+| `videoId` / `privacyHash` | 视频型回放的 Vimeo 标识 |
+
+### 直播详情：GET /fanclubs/{subdomain_slug}/broadcastings/{url_token}
+
+比 `now_on_air` 多一个 `host_ids`。用数字 `id` 取详情会 404，必须用 `url_token`。
+
+### 直播状态（轻量轮询）：GET /fanclubs/{subdomain_slug}/broadcastings/{url_token}/status
+
 ```json
-{ "broadcasting": null }
+{ "status": "on_air" }
 ```
 
-`null` 表示当前无直播；有值时应包含直播流信息（**待抓取**）。
+轮询开播 / 下播最省流量的接口。
 
-> 两个站点（example-a / example-b）的 `broadcastings` 目前都是空的，
-> `broadcastings[]` 元素结构**仍未确认**，需要等有直播/回放时再抓。
+### 直播评论与打赏：GET /fanclubs/{subdomain_slug}/broadcastings/{url_token}/broadcasting_comments
+
+参数：`page`、`order=latest|oldest`、`only_tip=1`（只看打赏）。
+
+响应 `{"broadcasting_comments": [...], "meta": {...}}`，元素字段：
+
+| 字段 | 说明 |
+|---|---|
+| `id` | 评论 ID |
+| `user{id, nickname, profile_image, active}` | 发送者 |
+| `own_flag` / `owner_flag` | 是否我发的 / 是否 fc 主发的 |
+| `body` | 正文 |
+| `heart_count` | 点赞数（可为空） |
+| `amount` / `currency` | **非空即为打赏** |
+| `campaign_id` / `campaign_code` | 关联活动 |
+| `created_at` | 带 `+09:00` 偏移 |
+
+同一路径 `POST` 可发评论（bit_fan 只读，不发）。
+
+### 播放器与媒体传输（实测）
+
+- **电台型（`RadioBroadcasting`）直播中走 Agora WebRTC**（SRTP 加密）：
+  页面用 `POST /current_user/agora/authorize`（`role` 取 `subscriber`）换取观众 token，
+  没有任何可直连的 m3u8 / rtmp / 第三方播放器地址；直播页 HTML 里也没有流地址。
+  只有下播后 `broadcasting_archive.audioUrl` 才是音频直链。
+- **视频型直播页面用 Vimeo**：`VimeoBroadcasting` 走 `https://vimeo.com/event/{eventId}/embed`，
+  没有 eventId 时退回 `https://player.vimeo.com/video/{videoId}`；
+  Agora 型回放同样落在 `https://player.vimeo.com/video/{archive.videoId}?h={privacyHash}`。
+  `eventId` / `videoId` 来自直播页的 `data-event-id` / `data-video-id` 属性。
+- 未授权（`authorized=false`）时播放器区域根本不渲染，因此拿不到任何流信息。
+
+### 试过但不存在（404 / 403）
+
+`/broadcastings/{id}`、`.../{id}/comments`、`.../{id}/tips`、`.../{token}/chats`、
+`.../archives`、`.../{id}/archive`、`/v2/fanclubs/{sub}/broadcastings`、
+`/fanclubs/{sub}/live`、`/stocks/{code}/broadcastings`；
+`/current_user/broadcastings` 返回 403。
 
 ---
 
@@ -677,10 +738,16 @@ offset 式分页（`page` + `per`）。
 ## 六、待确认 / 下一步
 
 ### 已解决
+- **`broadcastings[]` / `now_on_air` 元素结构**——已实测，字段表见上文直播小节。
+- **直播流地址**——已确认：电台型直播中走 Agora WebRTC（无 m3u8 / flv 可直连），
+  视频型走 Vimeo；下播后的回放地址在 `broadcasting_archive` 里（`audioUrl` / `src_url` / `videoId`）。
+- **直播评论与打赏**——`broadcasting_comments` 接口已确认可用。
 
 ### 仍未确认
-1. **`broadcastings[]` 元素结构**——两个站的直播列表都还是空的，需等有直播/回放时抓。
-2. **直播流地址**——`now_on_air` 有值时的字段；`agora_channel_name` 提示可能走
-   Agora，需确认是否有 m3u8/flv 可直接下载。
+1. **回放生成时间**——下播后 `upload_status` 会停在 `init` 一段时间，
+   多久变为可用、以及 `audioUrl` / `src_url` 到底是哪种域名，仍需实际观察。
+2. **视频型直播的完整字段**——目前只抓到电台型；`VimeoBroadcasting` 是否有额外字段未知。
+3. **`/current_user/agora/authorize` 的完整请求体**——`role=subscriber` 有效，
+   但带 `channel_name` 会 500；bit_fan 走浏览器录制，不需要自己拼这个请求。
 4. **`refresh_token` 续期**——`POST /oauth/token` + `grant_type=refresh_token`，
    需确认是否也要 client_secret。

@@ -142,6 +142,40 @@ func SaveChats(chats []Chat, contents []ChatContent) error {
 // SaveMedia 保存媒体记录（按 url_key + sub_dir 去重）。
 func SaveMedia(m *Media) error { return upsert(m, "url_key", "sub_dir") }
 
+// SaveBroadcasting 保存直播记录。
+func SaveBroadcasting(b *Broadcasting) error { return upsert(b, "id") }
+
+// SaveBroadcastComments 批量保存直播评论。
+func SaveBroadcastComments(rows []BroadcastComment) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return upsert(&rows, "id")
+}
+
+// SaveBroadcastRecord 只更新本地录制结果字段。
+func SaveBroadcastRecord(id int64, path, method string, bytes int64, at int64) error {
+	dbLock.Lock()
+	defer dbLock.Unlock()
+	return db.Model(&Broadcasting{}).Where("id = ?", id).Updates(map[string]any{
+		"record_path":   path,
+		"record_method": method,
+		"record_bytes":  bytes,
+		"recorded_at":   at,
+	}).Error
+}
+
+// SaveBroadcastReplay 记录下播后补抓的完整回放文件。
+func SaveBroadcastReplay(id int64, path string, bytes int64) error {
+	dbLock.Lock()
+	defer dbLock.Unlock()
+	return db.Model(&Broadcasting{}).Where("id = ?", id).Updates(map[string]any{
+		"replay_path":  path,
+		"replay_bytes": bytes,
+		"replay_at":    Now(),
+	}).Error
+}
+
 // SetState 写入同步状态键值。
 func SetState(key, value string) error {
 	return upsert(&SyncState{Key: key, Value: value, UpdatedAt: Now()}, "key")
@@ -168,6 +202,15 @@ func AllOwners() ([]Owner, error) {
 	var out []Owner
 	err := db.Order("name asc").Find(&out).Error
 	return out, err
+}
+
+// GetOwner 按 code 取站点记录。
+func GetOwner(code string) (*Owner, error) {
+	var out Owner
+	if err := db.Where("code = ?", code).First(&out).Error; err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // ListMemberCourses 返回某站点我已加入的会员等级（付费在前）。
@@ -278,6 +321,69 @@ func MediaByMD5(md5sum string) ([]Media, error) {
 	return out, err
 }
 
+// ListBroadcastings 返回直播记录（按开播时间从新到旧）；ownerCode 为空表示全部。
+func ListBroadcastings(ownerCode string) ([]Broadcasting, error) {
+	var out []Broadcasting
+	q := db.Order("start_unix desc, id desc")
+	if ownerCode != "" {
+		q = q.Where("owner_code = ?", ownerCode)
+	}
+	err := q.Find(&out).Error
+	return out, err
+}
+
+// GetBroadcasting 按 id 取直播记录。
+func GetBroadcasting(id int64) (*Broadcasting, error) {
+	var out Broadcasting
+	if err := db.Where("id = ?", id).First(&out).Error; err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// FindBroadcastingByToken 按 url_token 取直播记录。
+func FindBroadcastingByToken(token string) (*Broadcasting, error) {
+	var out Broadcasting
+	if err := db.Where("url_token = ?", token).First(&out).Error; err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListBroadcastComments 返回某场直播的全部评论（按时间从旧到新）。
+func ListBroadcastComments(broadcastingID int64) ([]BroadcastComment, error) {
+	var out []BroadcastComment
+	err := db.Where("broadcasting_id = ?", broadcastingID).
+		Order("created_unix asc, id asc").Find(&out).Error
+	return out, err
+}
+
+// MaxBroadcastCommentID 返回某场直播本地已抓到的最大评论 id（没有时为 0）。
+func MaxBroadcastCommentID(broadcastingID int64) (int64, error) {
+	var row struct {
+		MaxID int64
+	}
+	err := db.Model(&BroadcastComment{}).
+		Select("COALESCE(MAX(id),0) as max_id").
+		Where("broadcasting_id = ?", broadcastingID).
+		Scan(&row).Error
+	return row.MaxID, err
+}
+
+// BroadcastCommentStats 返回某场直播本地评论数 / 打赏条数 / 打赏总额。
+func BroadcastCommentStats(broadcastingID int64) (count, tips, amount int64, err error) {
+	var row struct {
+		Count  int64
+		Tips   int64
+		Amount int64
+	}
+	err = db.Model(&BroadcastComment{}).
+		Select("COUNT(*) as count, COALESCE(SUM(is_tip),0) as tips, COALESCE(SUM(amount),0) as amount").
+		Where("broadcasting_id = ?", broadcastingID).
+		Scan(&row).Error
+	return row.Count, row.Tips, row.Amount, err
+}
+
 // Stats 返回各表条数，用于 status 展示。
 func Stats() (map[string]int64, error) {
 	out := map[string]int64{}
@@ -291,6 +397,8 @@ func Stats() (map[string]int64, error) {
 		{"chats", &Chat{}},
 		{"chat_contents", &ChatContent{}},
 		{"media", &Media{}},
+		{"broadcastings", &Broadcasting{}},
+		{"broadcast_comments", &BroadcastComment{}},
 	}
 	for _, t := range tables {
 		var n int64

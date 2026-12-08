@@ -54,6 +54,10 @@ type globalFlags struct {
 	live *bool
 	// interval 只在保活监控时生效，0 表示用默认值。
 	interval time.Duration
+	// noRecord 关闭自动录制（保活监控时不再自动录开播）。
+	noRecord bool
+	// browser 指定录制用的浏览器可执行文件（默认自动查找 Edge / Chrome）。
+	browser string
 }
 
 func run(args []string) error {
@@ -100,6 +104,15 @@ func run(args []string) error {
 			v := false
 			gf.live = &v
 			args = args[1:]
+		case "--no-record", "-no-record":
+			gf.noRecord = true
+			args = args[1:]
+		case "--browser":
+			if len(args) < 2 {
+				return errors.New("--browser 需要参数（浏览器可执行文件路径）")
+			}
+			gf.browser = args[1]
+			args = args[2:]
 		case "-h", "--help":
 			printUsage()
 			return nil
@@ -150,6 +163,8 @@ func run(args []string) error {
 			return err
 		}
 		return cmdLive(rest, gf)
+	case "record":
+		return cmdRecord(rest, gf)
 	case "help", "-h", "--help":
 		printUsage()
 		return nil
@@ -204,12 +219,25 @@ func printUsage() {
   --live            本次运行强制保活监控（覆盖 config.yaml 的 live）
   --no-live         本次运行强制只同步一次（覆盖 config.yaml 的 live）
   --interval DUR    保活监控的同步间隔，例如 1m / 30s（默认 3m，仅保活时有效）
+  --no-record       关闭自动录制（保活监控时不再自动录开播）
+  --browser PATH    指定录制用的浏览器可执行文件（默认自动查找 Edge / Chrome）
 
 命令:
   login             登录一次（账号密码），登录态写入 session.json 长期复用
   status            查看登录状态、代理、数据库与媒体目录
   logout            清除本地会话
   live [--interval 3m]    保活监控：按间隔循环同步，同时续期登录态（Ctrl+C 退出）
+                          检测到开播会自动开始录制，下播自动收尾
+  record [--direct] [--browser PATH]
+                          立即录制当前正在直播的直播（同时抓评论与打赏）
+                          --direct 只用不依赖浏览器的方式（回放直链 / Vimeo HLS / yt-dlp）
+
+录制说明:
+  直播中 · Agora WebRTC 实时流 → 用本机 Edge / Chrome 无头模式录制（自动查找，无需安装依赖）
+  直播中 · Vimeo 型直播        → 直接拉 HLS（有 ffmpeg 用 ffmpeg，否则内置分片下载）
+  已下播 · 有回放              → 直链直接下载，或用 yt-dlp / HLS 抓取
+  录制文件: <media_dir>/<fc 名>/live/yyyyMMdd_HHmmss_<标题>.<扩展名>
+  评论与打赏: 录制期间同步抓取，存库并导出到同一目录的网页
 
 媒体目录结构:
   <media_dir>/
@@ -219,6 +247,7 @@ func printUsage() {
     articles/                    記事配图 + 每篇一份 HTML（先看 index.html）
     chatrooms/index.html         该 fc 的聊天室列表
     chatrooms/<聊天室名>/index.html   聊天预览网页（搜索 / 按日期跳转 / 切房间）
+    live/index.html              该 fc 的直播列表与评论/打赏
     chat_images/                 聊天记录里的所有图片
     owner_images/                fc 主发的图片（额外一份副本）
 
@@ -560,7 +589,7 @@ func buildSyncer(gf globalFlags) (*service.Syncer, error) {
 	}, nil
 }
 
-// runSync 同步全部站点并打印结果汇总。
+// runSync 同步全部站点并打印结果汇总；检测到正在直播时询问是否录制。
 func runSync(gf globalFlags) error {
 	syncer, err := buildSyncer(gf)
 	if err != nil {
@@ -571,6 +600,7 @@ func runSync(gf globalFlags) error {
 		return err
 	}
 	printSyncSummary(syncer.Synced)
+	offerRecord(gf)
 	return nil
 }
 
@@ -653,6 +683,10 @@ func cmdLive(args []string, gf globalFlags) error {
 	}
 	defer dal.Close()
 
+	rec := newAutoRecorder(gf)
+	defer rec.Close()
+	rec.Watch(20 * time.Second)
+
 	// 日志先进缓冲：只有首轮或本轮有新内容才完整打印，否则只给一行心跳（warn 始终打印）。
 	var buf bytes.Buffer
 	logf := func(format string, args ...any) { fmt.Fprintf(&buf, format+"\n", args...) }
@@ -722,6 +756,10 @@ func cmdLive(args []string, gf globalFlags) error {
 
 		next := time.Now().Add(*interval)
 		fmt.Printf("           下一轮: %s\n", next.Format("2006-01-02 15:04:05"))
+
+		// 开播自动录制：发现新开播的直播就在后台开始录，下播自动收尾。
+		rec.Tick()
+
 		select {
 		case <-stop:
 			fmt.Println("\n收到退出信号，监控结束。")

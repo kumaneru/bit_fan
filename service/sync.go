@@ -137,6 +137,9 @@ func (s *Syncer) exportAll() error {
 		if err := s.exportOwnerIndex(owner); err != nil {
 			s.logf("  [warn] 导出聊天室列表页失败: %v", err)
 		}
+		if err := s.ExportLive(owner); err != nil {
+			s.logf("  [warn] 导出直播页面失败: %v", err)
+		}
 	}
 	return s.exportRootIndex()
 }
@@ -588,31 +591,67 @@ func (s *Syncer) ensureRoomDirName(room *dal.ChatRoom) string {
 	return base
 }
 
-// syncBroadcastings 记录直播列表（结构未确认，保存原始 JSON）。
+// syncBroadcastings 同步直播信息与评论（当前在播的那场会翻页抓全部评论）。
 func (s *Syncer) syncBroadcastings(owner *dal.Owner) {
 	if owner.FanclubSubdomain == "" {
 		return
 	}
-	resp, err := s.Client.Broadcastings(owner.FanclubSubdomain, 1, 50)
-	if err != nil {
+	sub := owner.FanclubSubdomain
+
+	// 当前直播
+	if now, err := s.Client.NowOnAirDetail(sub); err != nil {
+		s.logf("  [warn] 获取当前直播失败: %v", err)
+	} else if now != nil {
+		row, err := SaveBroadcasting(now, owner.Code, sub)
+		if err != nil {
+			s.logf("  [warn] 保存直播失败: %v", err)
+		} else {
+			s.logf("  直播中: %s（%s，%s）", nonEmpty(now.Title, "无标题"), liveTypeLabel(now.Type),
+				authorizedText(now.Authorized))
+			if now.URLToken != "" {
+				if n, err := SyncComments(s.Client, sub, now.URLToken, row.ID, owner.Code, 0, s.logf); err != nil {
+					s.logf("  [warn] 抓取直播评论失败: %v", err)
+				} else if n > 0 {
+					s.Summary.NewContents += n
+				}
+			}
+		}
+	}
+
+	// 直播列表（含已结束、可能有回放的）
+	resp, err := s.Client.Broadcastings(sub, 1, 50)
+	if err != nil || len(resp.Broadcastings) == 0 {
 		return
 	}
-	now, err := s.Client.NowOnAir(owner.FanclubSubdomain)
-	if err != nil {
-		return
+	saved := 0
+	for _, item := range resp.Broadcastings {
+		b, err := bitfan.ParseBroadcasting(item)
+		if err != nil || b == nil {
+			continue
+		}
+		if _, err := SaveBroadcasting(b, owner.Code, sub); err != nil {
+			continue
+		}
+		saved++
+		// 已结束但本地还没有评论的，顺手补抓一遍。
+		if !b.OnAir() && b.URLToken != "" {
+			if old, err := dal.GetBroadcasting(b.ID); err == nil && old != nil && old.CommentCount == 0 {
+				if _, err := SyncComments(s.Client, sub, b.URLToken, b.ID, owner.Code, 0, nil); err == nil {
+					refreshCommentStats(b.ID)
+				}
+			}
+		}
 	}
-	payload := map[string]any{
-		"fetched_at":    time.Now().Format(time.RFC3339),
-		"broadcastings": resp.Broadcastings,
-		"meta":          resp.Meta,
-		"now_on_air":    now.Broadcasting,
+	if saved > 0 {
+		s.logf("  直播 %d 场", saved)
 	}
-	if b, err := json.Marshal(payload); err == nil {
-		_ = dal.SetState("broadcastings:"+owner.Code, string(b))
+}
+
+func authorizedText(ok bool) string {
+	if ok {
+		return "已授权"
 	}
-	if len(resp.Broadcastings) > 0 {
-		s.logf("  直播 %d 条（原始数据已存入 sync_state）", len(resp.Broadcastings))
-	}
+	return "未授权"
 }
 
 // EnsureMediaRoot 确保媒体根目录存在。

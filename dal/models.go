@@ -172,6 +172,73 @@ type Media struct {
 // TableName 指定表名。
 func (Media) TableName() string { return "media" }
 
+// Broadcasting 是一场直播（含回放信息与本地录制结果）。
+type Broadcasting struct {
+	ID                     int64  `gorm:"primaryKey;column:id" json:"id"`
+	OwnerCode              string `gorm:"column:owner_code;index" json:"owner_code"`
+	Subdomain              string `gorm:"column:subdomain" json:"subdomain"`
+	URLToken               string `gorm:"column:url_token;index" json:"url_token"`
+	URL                    string `gorm:"column:url" json:"url"`
+	Title                  string `gorm:"column:title" json:"title"`
+	Description            string `gorm:"column:description" json:"description"`
+	Type                   string `gorm:"column:type" json:"type"`
+	Status                 string `gorm:"column:status" json:"status"`
+	ScheduledStartDatetime string `gorm:"column:scheduled_start_datetime" json:"scheduled_start_datetime"`
+	ActualStartDatetime    string `gorm:"column:actual_start_datetime" json:"actual_start_datetime"`
+	StartUnix              int64  `gorm:"column:start_unix;index" json:"start_unix"`
+	DisclosureScopeCode    string `gorm:"column:disclosure_scope_code" json:"disclosure_scope_code"`
+	Authorized             bool   `gorm:"column:authorized" json:"authorized"`
+	Thumbnail              string `gorm:"column:thumbnail" json:"thumbnail"`
+	Tippable               bool   `gorm:"column:tippable" json:"tippable"`
+	// Archive* 保存回放信息。
+	ArchiveStatus  string `gorm:"column:archive_status" json:"archive_status"`
+	ArchiveAudio   string `gorm:"column:archive_audio" json:"archive_audio"`
+	ArchiveVideoID string `gorm:"column:archive_video_id" json:"archive_video_id"`
+	ArchiveSrcURL  string `gorm:"column:archive_src_url" json:"archive_src_url"`
+	// Record* 保存本地录制结果。
+	RecordPath   string `gorm:"column:record_path" json:"record_path"`
+	RecordMethod string `gorm:"column:record_method" json:"record_method"`
+	RecordBytes  int64  `gorm:"column:record_bytes" json:"record_bytes"`
+	RecordedAt   int64  `gorm:"column:recorded_at" json:"recorded_at"`
+	// Replay* 保存下播后补抓的完整回放（直播录制只能从开播检测到之后才有数据）。
+	ReplayPath  string `gorm:"column:replay_path" json:"replay_path"`
+	ReplayBytes int64  `gorm:"column:replay_bytes" json:"replay_bytes"`
+	ReplayAt    int64  `gorm:"column:replay_at" json:"replay_at"`
+	// CommentCount 是本地已抓到的评论数。
+	CommentCount int64  `gorm:"column:comment_count" json:"comment_count"`
+	TipCount     int64  `gorm:"column:tip_count" json:"tip_count"`
+	TipAmount    int64  `gorm:"column:tip_amount" json:"tip_amount"`
+	RawJSON      string `gorm:"column:raw_json" json:"raw_json"`
+	SyncedAt     int64  `gorm:"column:synced_at" json:"synced_at"`
+}
+
+// TableName 指定表名。
+func (Broadcasting) TableName() string { return "broadcastings" }
+
+// BroadcastComment 是一条直播评论或打赏。
+type BroadcastComment struct {
+	ID             int64  `gorm:"primaryKey;column:id" json:"id"`
+	BroadcastingID int64  `gorm:"column:broadcasting_id;index" json:"broadcasting_id"`
+	OwnerCode      string `gorm:"column:owner_code;index" json:"owner_code"`
+	UserID         int64  `gorm:"column:user_id" json:"user_id"`
+	Nickname       string `gorm:"column:nickname" json:"nickname"`
+	ProfileImage   string `gorm:"column:profile_image" json:"profile_image"`
+	OwnFlag        bool   `gorm:"column:own_flag" json:"own_flag"`
+	OwnerFlag      bool   `gorm:"column:owner_flag;index" json:"owner_flag"`
+	Body           string `gorm:"column:body" json:"body"`
+	HeartCount     int64  `gorm:"column:heart_count" json:"heart_count"`
+	IsTip          bool   `gorm:"column:is_tip;index" json:"is_tip"`
+	Amount         int64  `gorm:"column:amount" json:"amount"`
+	Currency       string `gorm:"column:currency" json:"currency"`
+	CampaignCode   string `gorm:"column:campaign_code" json:"campaign_code"`
+	CreatedAt      string `gorm:"column:created_at" json:"created_at"`
+	CreatedUnix    int64  `gorm:"column:created_unix;index" json:"created_unix"`
+	RawJSON        string `gorm:"column:raw_json" json:"raw_json"`
+}
+
+// TableName 指定表名。
+func (BroadcastComment) TableName() string { return "broadcast_comments" }
+
 // SyncState 保存同步游标等键值状态。
 type SyncState struct {
 	Key       string `gorm:"primaryKey;column:key" json:"key"`
@@ -195,5 +262,6 @@ func AllModels() []any {
 		&Owner{}, &MemberCourse{}, &Article{},
 		&ChatRoom{}, &Chat{}, &ChatContent{},
 		&Media{}, &SyncState{},
+		&Broadcasting{}, &BroadcastComment{},
 	}
 }
