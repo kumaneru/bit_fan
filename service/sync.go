@@ -440,7 +440,7 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 		if _, err := s.Downloader.Save(MediaRequest{
 			OwnerCode: owner.Code, OwnerDir: owner.DirName,
 			Source: "article", SourceID: a.ID, Kind: "image",
-			URL: a.ImageURL, Time: t, SubDir: "articles",
+			URL: a.ImageURL, articlePage: a.PermanentURL, Time: t, SubDir: "articles",
 		}); err != nil {
 			s.logf("  [warn] 下载記事封面失败 (%d): %v%s", a.ID, err, mediaPageLine(pageURL))
 		}

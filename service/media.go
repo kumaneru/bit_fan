@@ -54,6 +54,8 @@ type MediaRequest struct {
 	// Kind 取值：image / audio / movie。
 	Kind string
 	URL  string
+	// articlePage 仅用于 Instagram 記事封面链接过期时获取新的签名。
+	articlePage string
 	// Time 决定文件名前缀 yyyyMMdd_HHmmss_。
 	Time time.Time
 	// SubDir 是相对 fc 目录的子路径。
@@ -126,6 +128,9 @@ func defaultExtForKind(kind string) string {
 // download 真正执行下载并落盘。
 func (d *Downloader) download(req MediaRequest, urlKey, subDir, fileName string) (string, error) {
 	body, contentType, err := d.Client.DownloadBytes(req.URL)
+	if err != nil && req.Source == "article" && subDir == "articles" {
+		body, contentType, err = d.Client.RetryArticleCover(req.SourceID, req.articlePage, req.URL, err)
+	}
 	if err != nil {
 		d.Stats.Failed++
 		record := &dal.Media{

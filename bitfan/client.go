@@ -261,6 +261,9 @@ func (c *Client) DownloadBytes(rawURL string) ([]byte, string, error) {
 		if resp.StatusCode != http.StatusOK {
 			lastErr = fmt.Errorf("下载返回 %s：%s", resp.Status, truncate(string(body), 200))
 			if resp.StatusCode == http.StatusForbidden {
+				if strings.TrimSpace(string(body)) == "URL signature expired" {
+					return nil, "", errMediaSignatureExpired
+				}
 				// 预签名过期或被 WAF 拦，重试没有意义。
 				return nil, "", lastErr
 			}
