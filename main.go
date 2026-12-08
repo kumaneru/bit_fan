@@ -588,6 +588,8 @@ func buildSyncer(gf globalFlags) (*service.Syncer, error) {
 		Client:     client,
 		Downloader: dl,
 		Log:        func(format string, args ...any) { fmt.Printf(format+"\n", args...) },
+		// 单次同步时逐条刷新正文/导航抓取进度；live 保活模式会覆盖成 nil。
+		Progress: func(format string, args ...any) { fmt.Printf(format, args...) },
 	}, nil
 }
 
@@ -697,6 +699,7 @@ func cmdLive(args []string, gf globalFlags) error {
 	var buf bytes.Buffer
 	logf := func(format string, args ...any) { fmt.Fprintf(&buf, format+"\n", args...) }
 	syncer.Log = logf
+	syncer.Progress = nil // 保活模式静默：进度行不刷屏
 	if syncer.Downloader != nil {
 		syncer.Downloader.Log = logf
 	}

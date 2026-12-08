@@ -97,6 +97,31 @@ func TestBuildArticleNavsMissingTarget(t *testing.T) {
 	}
 }
 
+func TestCarryNavFromLocal(t *testing.T) {
+	// 本轮没抓网页（fetched=false）时，必须沿用本地已抓过的导航，
+	// 否则 upsert 会把 nav_fetched 冲回 0，导致每轮重抓全部网页。
+	loc := dal.LocalArticle{NavPrevVia: "20", NavNextVia: "10", NavFetched: true}
+	p, n, f := carryNavFromLocal("", "", false, loc)
+	if p != "20" || n != "10" || !f {
+		t.Errorf("未抓网页时应回填本地导航: %+v", [3]any{p, n, f})
+	}
+	// 本轮抓到了新导航（fetched=true）时以新值为准。
+	p, n, f = carryNavFromLocal("30", "40", true, loc)
+	if p != "30" || n != "40" || !f {
+		t.Errorf("本轮抓到导航时应以新值为准: %+v", [3]any{p, n, f})
+	}
+	// 本地也没抓过：保持空，下次同步会再试。
+	p, n, f = carryNavFromLocal("", "", false, dal.LocalArticle{})
+	if p != "" || n != "" || f {
+		t.Errorf("本地未抓过时应保持空: %+v", [3]any{p, n, f})
+	}
+	// 本地标记没抓、本轮抓到侧为空但 fetched=true：仍以本轮为准（首/末篇单侧）。
+	p, n, f = carryNavFromLocal("", "99", true, loc)
+	if p != "" || n != "99" || !f {
+		t.Errorf("单侧导航应保持本轮值: %+v", [3]any{p, n, f})
+	}
+}
+
 func TestRenderArticleNav(t *testing.T) {
 	nav := articleNav{
 		Older: &articleNavLink{FileName: "001_%E6%97%A7.html", Title: "旧篇", Thumb: "old.jpg", Tag: "Information"},

@@ -34,6 +34,9 @@ type Syncer struct {
 	Client     *bitfan.Client
 	Downloader *Downloader
 	Log        func(format string, args ...any)
+	// Progress 输出逐条进度（用 \r 原地刷新，末尾自带换行由调用方控制）。
+	// 单次同步时直接打印到控制台；live 保活模式设为 nil 以免刷屏。
+	Progress func(format string, args ...any)
 
 	// Incremental 为 true 时，只有本轮确实有新内容才重新导出 HTML（live 模式用）。
 	Incremental bool
@@ -59,6 +62,13 @@ func (s *Syncer) logf(format string, args ...any) {
 		return
 	}
 	fmt.Printf(format+"\n", args...)
+}
+
+// progressf 打印可刷新的进度行（不带换行），live 模式未设置时静默。
+func (s *Syncer) progressf(format string, args ...any) {
+	if s.Progress != nil {
+		s.Progress(format, args...)
+	}
 }
 
 // Run 执行一次完整同步（watch 循环里每轮都会重置计数）。
@@ -355,6 +365,7 @@ var reImgSrc = regexp.MustCompile(`(?i)<img[^>]+src=["']([^"']+)["']`)
 // syncArticles 同步記事并下载配图。
 func (s *Syncer) syncArticles(owner *dal.Owner) {
 	limit := config.Sync.ArticleLimit
+	s.progressf("\r  記事：获取列表…                              ")
 	resp, err := s.Client.OwnerContents(owner.Code, limit)
 	if err != nil || len(resp.Contents) == 0 {
 		// 回退到当前用户视角的列表
@@ -370,9 +381,12 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 		return
 	}
 	if len(resp.Contents) == 0 {
+		s.progressf("\r                                                            \r")
 		s.logf("  記事 0 条")
 		return
 	}
+	// 列表已到手，清掉「获取列表…」这行；后面若抓网页会重新刷进度。
+	s.progressf("\r  記事：列表 %d 条，检查正文与导航…                  ", len(resp.Contents))
 
 	// 必须在保存前读取本地旧状态：SaveArticles 会直接覆盖 authorized 与正文。
 	// 这个 map 同时用来判断哪些記事已经抓过网页正文，避免每轮重复抓 89 个页面。
@@ -391,6 +405,10 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 	// 正文还没抓过、或导航还没抓过时，请求一次网页同时补齐两者。
 	// 抓不到就保留原样，下一次同步会再试。
 	if config.Sync.DownloadArticleBodyImages && s.Client != nil {
+		// 网页抓取是記事同步里最慢的一步（每篇一次请求）。逐条打印进度，
+		// 避免长时间无输出看起来像卡死；只在确实要抓网页时才刷新计数。
+		webTotal := len(resp.Contents)
+		webDone := 0
 		for i := range resp.Contents {
 			a := &resp.Contents[i]
 			if !a.Authorized || a.PermanentURL == "" {
@@ -402,6 +420,8 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 			if !needBody && !needNav {
 				continue
 			}
+			webDone++
+			s.progressf("\r  記事正文/导航 %d/%d  %s", webDone, webTotal, shortTitle(a.Title))
 			bodyHTML, nav, berr := s.Client.ArticlePage(a.PermanentURL)
 			if berr != nil {
 				s.logf("  [warn] 抓取記事网页失败 (%d): %v", a.ID, berr)
@@ -423,6 +443,10 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 			}
 			a.NavFetched = true
 		}
+		if webDone > 0 {
+			// 进度行用 \r 不换行，这里补一个完成行并换行，避免和后续日志粘在一起。
+			s.progressf("\r  記事正文/导航 %d/%d  完成                    \n", webDone, webTotal)
+		}
 	}
 
 	rows := make([]dal.Article, 0, len(resp.Contents))
@@ -431,12 +455,16 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 		if t, err := utils.ParseTime(a.PublishedAt); err == nil {
 			pubUnix = t.Unix()
 		}
+		// API 对象不带导航字段，本轮没抓网页时 a.NavFetched 恒为 false。
+		// 必须从本地旧值回填，否则 SaveArticles 的 upsert 会把 nav_fetched
+		// 覆盖回 0，导致每次同步都误以为没抓过、重新抓一遍全部网页。
+		navPrev, navNext, navFetched := carryNavFromLocal(a.NavPrevVia, a.NavNextVia, a.NavFetched, before[a.ID])
 		rows = append(rows, dal.Article{
 			ID: a.ID, OwnerCode: owner.Code, ViaID: a.ViaID, Via: a.Via, Tag: a.Tag,
 			Title: a.Title, Body: a.Body, SanitizedBody: a.SanitizedBody,
 			ImageURL: a.ImageURL, PublishedAt: a.PublishedAt, PublishedUnix: pubUnix,
-			PermanentURL: a.PermanentURL, NavPrevVia: a.NavPrevVia, NavNextVia: a.NavNextVia,
-			NavFetched: a.NavFetched, DisclosureScopeCode: a.DisclosureScopeCode,
+			PermanentURL: a.PermanentURL, NavPrevVia: navPrev, NavNextVia: navNext,
+			NavFetched: navFetched, DisclosureScopeCode: a.DisclosureScopeCode,
 			Authorized: a.Authorized, ImageDownloadable: a.ImageDownloadable,
 			LikeCount: firstNonZero(a.LikeCount, a.ContentLikeCount), CommentCount: a.CommentCount,
 			RestrictCourseName: a.RestrictCourseName,
@@ -466,6 +494,8 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 	s.Summary.UnlockedArticles += unlocked
 
 	skipped := 0
+	imgTotal := len(resp.Contents)
+	imgDone := 0
 	for _, a := range resp.Contents {
 		// 正文图不依赖封面：没有封面的記事也要照常下正文图。
 		if s.Downloader == nil {
@@ -475,6 +505,8 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 			skipped++
 			continue
 		}
+		imgDone++
+		s.progressf("\r  記事配图 %d/%d  %s", imgDone, imgTotal, shortTitle(a.Title))
 		pageURL := a.PermanentURL
 		if pageURL == "" {
 			pageURL = a.SubdomainURL
@@ -507,6 +539,8 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 			}
 		}
 	}
+	// 清掉可能残留的进度行（列表检查 / 配图），再打汇总。
+	s.progressf("\r                                                            \r")
 	s.logf("  記事 %d 条（新增 %d，未授权跳过配图 %d 条）", len(rows), s.Summary.NewArticles, skipped)
 	if unlocked > 0 {
 		s.logf("  [note] 新解锁 %d 篇原本无法查看的記事（会员等级提升）", unlocked)
@@ -549,6 +583,27 @@ func firstNonZero(values ...int64) int64 {
 		}
 	}
 	return 0
+}
+
+// carryNavFromLocal 在本轮没抓网页时从本地旧值回填导航三字段。
+// 返回 (prev, next, fetched)。API 对象不带这些字段，若不回填，
+// SaveArticles 的 upsert 会把 nav_fetched 从 1 覆盖回 0，
+// 导致每次同步都重新抓一遍全部网页（实测 89 篇 → 每轮 1~2 分钟）。
+func carryNavFromLocal(prev, next string, fetched bool, loc dal.LocalArticle) (string, string, bool) {
+	if !fetched && loc.NavFetched {
+		return loc.NavPrevVia, loc.NavNextVia, true
+	}
+	return prev, next, fetched
+}
+
+// shortTitle 截断标题供进度行显示，避免超长标题刷屏。
+func shortTitle(s string) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
+	r := []rune(s)
+	if len(r) > 40 {
+		return string(r[:40]) + "…"
+	}
+	return s
 }
 
 // syncChatrooms 同步聊天室与聊天记录。
