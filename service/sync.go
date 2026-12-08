@@ -313,6 +313,10 @@ func (s *Syncer) syncProfileMedia(owner *dal.Owner) {
 	if s.Downloader == nil {
 		return
 	}
+	pageURL := owner.OfficialURL
+	if pageURL == "" && owner.FanclubSubdomain != "" {
+		pageURL = "https://" + owner.FanclubSubdomain + ".bitfan.id"
+	}
 	now := time.Now()
 	items := []struct {
 		name string
@@ -331,9 +335,16 @@ func (s *Syncer) syncProfileMedia(owner *dal.Owner) {
 			Source: "profile", SourceID: 0, Kind: "image",
 			URL: it.url, Time: now, SubDir: "profile",
 		}); err != nil {
-			s.logf("  [warn] 下载站点图片失败 (%s): %v", it.name, err)
+			s.logf("  [warn] 下载站点图片失败 (%s): %v%s", it.name, err, mediaPageLine(pageURL))
 		}
 	}
+}
+
+func mediaPageLine(pageURL string) string {
+	if pageURL == "" {
+		return ""
+	}
+	return "\n    页面链接: " + pageURL
 }
 
 var reImgSrc = regexp.MustCompile(`(?i)<img[^>]+src=["']([^"']+)["']`)
@@ -421,13 +432,17 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 		if s.Downloader == nil {
 			continue
 		}
+		pageURL := a.PermanentURL
+		if pageURL == "" {
+			pageURL = a.SubdomainURL
+		}
 		t := utils.ParseTimeOr(a.PublishedAt, time.Now())
 		if _, err := s.Downloader.Save(MediaRequest{
 			OwnerCode: owner.Code, OwnerDir: owner.DirName,
 			Source: "article", SourceID: a.ID, Kind: "image",
 			URL: a.ImageURL, Time: t, SubDir: "articles",
 		}); err != nil {
-			s.logf("  [warn] 下载記事封面失败 (%d): %v", a.ID, err)
+			s.logf("  [warn] 下载記事封面失败 (%d): %v%s", a.ID, err, mediaPageLine(pageURL))
 		}
 
 		// 正文里的图片
@@ -442,7 +457,7 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 					Source: "article", SourceID: a.ID, Kind: "image",
 					URL: src, Time: t, SubDir: "articles/body_images",
 				}); err != nil {
-					s.logf("  [warn] 下载记事正文图片失败 (%d): %v", a.ID, err)
+					s.logf("  [warn] 下载记事正文图片失败 (%d): %v%s", a.ID, err, mediaPageLine(pageURL))
 				}
 			}
 		}
