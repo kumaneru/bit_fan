@@ -230,6 +230,10 @@ type Article struct {
 	RestrictCourseName  string          `json:"restrict_course_name"`
 	Medias              json.RawMessage `json:"medias"`
 	Raw                 json.RawMessage `json:"-"`
+	// 以下字段由网页抓取补齐（正文抓取时一并记录真实翻页指向），API 不返回。
+	NavPrevVia string `json:"-"`
+	NavNextVia string `json:"-"`
+	NavFetched bool   `json:"-"`
 }
 
 // ArticleMeta 是記事列表的游标信息。

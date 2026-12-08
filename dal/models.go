@@ -57,6 +57,13 @@ type Article struct {
 	PublishedAt         string `gorm:"column:published_at" json:"published_at"`
 	PublishedUnix       int64  `gorm:"column:published_unix;index" json:"published_unix"`
 	PermanentURL        string `gorm:"column:permanent_url" json:"permanent_url"`
+	// NavPrevVia / NavNextVia 是原网页底部翻页链接指向的記事 via_id
+	// （prev=New articles 更新的、next=Old posts 更早的）。网站不按 Tag 分组，
+	// 必须照网页真实指向翻页，故抓正文时一并记录。
+	NavPrevVia          string `gorm:"column:nav_prev_via" json:"nav_prev_via"`
+	NavNextVia          string `gorm:"column:nav_next_via" json:"nav_next_via"`
+	// NavFetched 标记是否已经抓过网页导航，避免对确实没有翻页链接的文章反复重抓。
+	NavFetched bool `gorm:"column:nav_fetched" json:"nav_fetched"`
 	DisclosureScopeCode string `gorm:"column:disclosure_scope_code" json:"disclosure_scope_code"`
 	Authorized          bool   `gorm:"column:authorized" json:"authorized"`
 	ImageDownloadable   bool   `gorm:"column:image_downloadable" json:"image_downloadable"`
@@ -269,6 +276,9 @@ type LocalArticle struct {
 	Authorized    bool
 	Body          string
 	SanitizedBody string
+	NavPrevVia    string
+	NavNextVia    string
+	NavFetched    bool
 }
 
 // AllModels 返回需要迁移的全部表。

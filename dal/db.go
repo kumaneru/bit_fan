@@ -246,7 +246,7 @@ func LocalArticles(ids []int64) (map[int64]LocalArticle, error) {
 		return out, nil
 	}
 	var found []Article
-	err := db.Select("id", "authorized", "body", "sanitized_body").
+	err := db.Select("id", "authorized", "body", "sanitized_body", "nav_prev_via", "nav_next_via", "nav_fetched").
 		Where("id IN ?", ids).Find(&found).Error
 	if err != nil {
 		return out, err
@@ -256,6 +256,9 @@ func LocalArticles(ids []int64) (map[int64]LocalArticle, error) {
 			Authorized:    a.Authorized,
 			Body:          a.Body,
 			SanitizedBody: a.SanitizedBody,
+			NavPrevVia:    a.NavPrevVia,
+			NavNextVia:    a.NavNextVia,
+			NavFetched:    a.NavFetched,
 		}
 	}
 	return out, nil

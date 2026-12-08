@@ -374,6 +374,57 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 		return
 	}
 
+	// 必须在保存前读取本地旧状态：SaveArticles 会直接覆盖 authorized 与正文。
+	// 这个 map 同时用来判断哪些記事已经抓过网页正文，避免每轮重复抓 89 个页面。
+	ids := make([]int64, 0, len(resp.Contents))
+	for _, a := range resp.Contents {
+		ids = append(ids, a.ID)
+	}
+	before, err := dal.LocalArticles(ids)
+	if err != nil {
+		s.logf("  [warn] 读取本地記事状态失败: %v", err)
+		before = map[int64]dal.LocalArticle{}
+	}
+
+	// App API 的 body 恒为空、sanitized_body 是剥掉图片的纯文本；
+	// 正文 HTML（含 <img>）和真实翻页指向只在站点网页里。对已授权的記事：
+	// 正文还没抓过、或导航还没抓过时，请求一次网页同时补齐两者。
+	// 抓不到就保留原样，下一次同步会再试。
+	if config.Sync.DownloadArticleBodyImages && s.Client != nil {
+		for i := range resp.Contents {
+			a := &resp.Contents[i]
+			if !a.Authorized || a.PermanentURL == "" {
+				continue
+			}
+			loc, ok := before[a.ID]
+			needBody := strings.TrimSpace(a.Body) == "" && (!ok || strings.TrimSpace(loc.Body) == "")
+			needNav := !ok || !loc.NavFetched
+			if !needBody && !needNav {
+				continue
+			}
+			bodyHTML, nav, berr := s.Client.ArticlePage(a.PermanentURL)
+			if berr != nil {
+				s.logf("  [warn] 抓取記事网页失败 (%d): %v", a.ID, berr)
+				continue
+			}
+			if needBody {
+				a.Body = bodyHTML
+			}
+			// 保留本地旧值：正文抓取失败但导航抓到时，导航照常落库。
+			if nav.PrevVia != "" {
+				a.NavPrevVia = nav.PrevVia
+			} else if ok {
+				a.NavPrevVia = loc.NavPrevVia
+			}
+			if nav.NextVia != "" {
+				a.NavNextVia = nav.NextVia
+			} else if ok {
+				a.NavNextVia = loc.NavNextVia
+			}
+			a.NavFetched = true
+		}
+	}
+
 	rows := make([]dal.Article, 0, len(resp.Contents))
 	for _, a := range resp.Contents {
 		pubUnix := int64(0)
@@ -384,22 +435,13 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 			ID: a.ID, OwnerCode: owner.Code, ViaID: a.ViaID, Via: a.Via, Tag: a.Tag,
 			Title: a.Title, Body: a.Body, SanitizedBody: a.SanitizedBody,
 			ImageURL: a.ImageURL, PublishedAt: a.PublishedAt, PublishedUnix: pubUnix,
-			PermanentURL: a.PermanentURL, DisclosureScopeCode: a.DisclosureScopeCode,
+			PermanentURL: a.PermanentURL, NavPrevVia: a.NavPrevVia, NavNextVia: a.NavNextVia,
+			NavFetched: a.NavFetched, DisclosureScopeCode: a.DisclosureScopeCode,
 			Authorized: a.Authorized, ImageDownloadable: a.ImageDownloadable,
 			LikeCount: firstNonZero(a.LikeCount, a.ContentLikeCount), CommentCount: a.CommentCount,
 			RestrictCourseName: a.RestrictCourseName,
 			RawJSON:            string(a.Raw), SyncedAt: dal.Now(),
 		})
-	}
-	ids := make([]int64, 0, len(rows))
-	for _, r := range rows {
-		ids = append(ids, r.ID)
-	}
-	// 必须在保存前读取本地旧状态：SaveArticles 会直接覆盖 authorized 与正文。
-	before, err := dal.LocalArticles(ids)
-	if err != nil {
-		s.logf("  [warn] 读取本地記事状态失败: %v", err)
-		before = map[int64]dal.LocalArticle{}
 	}
 	// 会员降级（或权限临时波动）时，接口会把原本已授权的記事变回未授权、正文清空。
 	// 这里保留本地已抓到的内容，降级不影响已有数据。
@@ -425,14 +467,12 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 
 	skipped := 0
 	for _, a := range resp.Contents {
-		if a.ImageURL == "" {
+		// 正文图不依赖封面：没有封面的記事也要照常下正文图。
+		if s.Downloader == nil {
 			continue
 		}
 		if !a.Authorized && !a.ImageDownloadable {
 			skipped++
-			continue
-		}
-		if s.Downloader == nil {
 			continue
 		}
 		pageURL := a.PermanentURL
@@ -440,12 +480,14 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 			pageURL = a.SubdomainURL
 		}
 		t := utils.ParseTimeOr(a.PublishedAt, time.Now())
-		if _, err := s.Downloader.Save(MediaRequest{
-			OwnerCode: owner.Code, OwnerDir: owner.DirName,
-			Source: "article", SourceID: a.ID, Kind: "image",
-			URL: a.ImageURL, articlePage: a.PermanentURL, Time: t, SubDir: "articles",
-		}); err != nil {
-			s.logf("  [warn] 下载記事封面失败 (%d): %v%s", a.ID, err, mediaPageLine(pageURL))
+		if a.ImageURL != "" {
+			if _, err := s.Downloader.Save(MediaRequest{
+				OwnerCode: owner.Code, OwnerDir: owner.DirName,
+				Source: "article", SourceID: a.ID, Kind: "image",
+				URL: a.ImageURL, articlePage: a.PermanentURL, Time: t, SubDir: "articles",
+			}); err != nil {
+				s.logf("  [warn] 下载記事封面失败 (%d): %v%s", a.ID, err, mediaPageLine(pageURL))
+			}
 		}
 
 		// 正文里的图片
@@ -489,6 +531,11 @@ func keepAuthorizedContent(rows []dal.Article, before map[int64]dal.LocalArticle
 		}
 		if rows[i].SanitizedBody == "" {
 			rows[i].SanitizedBody = loc.SanitizedBody
+		}
+		if !rows[i].NavFetched && loc.NavFetched {
+			rows[i].NavPrevVia = loc.NavPrevVia
+			rows[i].NavNextVia = loc.NavNextVia
+			rows[i].NavFetched = loc.NavFetched
 		}
 		kept++
 	}

@@ -154,8 +154,8 @@ bit_fan/                          ← media_dir 默认就是这里
     profile/                      站点头像 / 封面
     articles/
       index.html                  記事总目录（按时间倒序，带编号）
-      <编号>_yyyyMMdd_HHmmss_<标题>.html   每篇記事一份，配图用本地相对路径
-      body_images/                正文里的图片（仅当接口返回正文图时才会出现）
+      <编号>_yyyyMMdd_HHmmss_<标题>.html   每篇記事一份，配图用本地相对路径，页尾带原网页真实的上/下篇导航
+      body_images/                正文里的图片（从記事网页正文提取，首次同步自动补抓）
     chatrooms/
       index.html                  该 fc 的聊天室列表
       <聊天室名>/index.html        聊天预览网页
@@ -237,7 +237,14 @@ bit_fan/                          ← media_dir 默认就是这里
 ## 同步策略
 
 - **記事**：`/owners/{owner_code}/contents?limit=100`（实测一次可取全）；
-  未授权（付费）記事只记录元数据，不下载配图。
+  App 接口的 `body` 为空、`sanitized_body` 是剥掉图片的纯文本，正文图只存在于站点网页。
+  因此对已授权且尚未抓过的記事，会额外取一次网页，同时拿到 `p-clubArticle__content`
+  正文 HTML（含 `<img>`）和底部翻页指向；正文图下载到 `body_images/` 并把 `<img src>`
+  改成本地相对路径。已抓过正文与导航的記事不会重复取网页；未授权（付费）記事只记录元数据。
+  每篇离线页页尾的「上一篇 / 下一篇」严格照原网页 `c-clubPaginationA` 的真实指向：
+  网站按一条时间线翻页、**不按分类分组**（拼写错误的 Infomation 与 Information 也混排），
+  指向存进 DB（`nav_prev_via` / `nav_next_via`），缩略图复用邻居已下载的封面，
+  链接指向本地 HTML，完全离线可用。老数据没抓过导航时降级为同分类相邻导航。
 - **聊天**：
   - 每次都检查全部站点与全部聊天室；本地还没有记录的聊天室会回溯到最旧一条，
     已有记录的只向前补新消息。

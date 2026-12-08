@@ -32,18 +32,27 @@ func (s *Syncer) exportArticles(owner *dal.Owner) error {
 		return err
 	}
 
-	entries := make([]indexEntry, 0, len(articles))
-	current := map[string]bool{}
+	// 先收集每篇的文件名与本地媒体映射，供下一篇导航复用邻居的封面缩略图。
+	names := make([]string, len(articles))
+	locals := make([]map[string]string, len(articles))
 	for i := range articles {
 		a := &articles[i]
 		media, err := dal.MediaBySource("article", a.ID)
 		if err != nil {
 			return err
 		}
-		local := localMediaMap(media)
+		locals[i] = localMediaMap(media)
+		names[i] = articleFileName(a, i+1)
+	}
+	navs := buildArticleNavs(articles, names, locals)
+
+	entries := make([]indexEntry, 0, len(articles))
+	current := map[string]bool{}
+	for i := range articles {
+		a := &articles[i]
 		no := i + 1
-		name := articleFileName(a, no)
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(renderArticle(a, no, local)), 0o644); err != nil {
+		name := names[i]
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(renderArticle(a, no, locals[i], navs[i])), 0o644); err != nil {
 			return err
 		}
 		current[name] = true
@@ -112,9 +121,86 @@ func localMediaMap(media []dal.Media) map[string]string {
 			continue
 		}
 		// SubDir 形如 articles 或 articles/body_images，这里转成相对 articles/ 的路径。
-		out[m.URLKey] = path.Join(strings.TrimPrefix(m.SubDir, "articles"), m.FileName)
+		// 必须去掉斜杠：path.Join("/body_images", f) 会得到 "/body_images/f"，
+		// 离线 HTML 里变成从磁盘根目录找文件，图片必然加载不出来。
+		rel := strings.TrimPrefix(m.SubDir, "articles")
+		rel = strings.TrimPrefix(rel, "/")
+		out[m.URLKey] = path.Join(rel, m.FileName)
 	}
 	return out
+}
+
+// articleNavLink 是离线页上一篇 / 下一篇的一条链接。
+type articleNavLink struct {
+	FileName string // 同目录下的本地 HTML 文件名（已 PathEscape）
+	Title    string
+	Thumb    string // 邻居封面图相对 articles/ 的路径，没有则为空
+	Tag      string // 邻居的分类（一般与当前篇相同）
+}
+
+type articleNav struct {
+	Newer *articleNavLink // 更近发布的一篇（原文 New articles）
+	Older *articleNavLink // 更早发布的一篇（原文 Old posts）
+}
+
+// buildArticleNavs 按原网页记录的真实指向生成每篇的上一篇 / 下一篇。
+// articles 已按发布时间从旧到新排序；mkLink 用目标文章 via_id 关联到本地文件。
+//
+// 网站的翻页是一条时间线，不按 Tag 分组，拼写错误的 Infomation 与 Information
+// 也混排，所以不能本地按 Tag 推导。抓正文时把网页底部 c-clubPaginationA 的
+// 两个指向（prev=New articles 更新的、next=Old posts 更早的）存进 DB，导出时照此关联。
+// 老数据还没抓过导航（NavFetched=false）时，降级为按 Tag 分组，避免翻页消失。
+func buildArticleNavs(articles []dal.Article, names []string, locals []map[string]string) []articleNav {
+	navs := make([]articleNav, len(articles))
+	viaIndex := make(map[string]int, len(articles))
+	byTag := map[string][]int{}
+	for i, a := range articles {
+		viaIndex[a.ViaID] = i
+		byTag[a.Tag] = append(byTag[a.Tag], i)
+	}
+	mkLink := func(j int) *articleNavLink {
+		a := &articles[j]
+		l := &articleNavLink{FileName: url.PathEscape(names[j]), Title: a.Title, Tag: a.Tag}
+		if j < len(locals) {
+			if rel, ok := locals[j][utils.URLKey(a.ImageURL)]; ok {
+				l.Thumb = rel
+			}
+		}
+		return l
+	}
+	// 老数据降级：同 Tag 内按发布时间相邻互为导航。
+	fallback := func(i int) articleNav {
+		var n articleNav
+		idxs := byTag[articles[i].Tag]
+		for k, j := range idxs {
+			if j != i {
+				continue
+			}
+			if k > 0 {
+				n.Older = mkLink(idxs[k-1])
+			}
+			if k+1 < len(idxs) {
+				n.Newer = mkLink(idxs[k+1])
+			}
+		}
+		return n
+	}
+
+	for i, a := range articles {
+		if !a.NavFetched {
+			navs[i] = fallback(i)
+			continue
+		}
+		// 网页 prev = New articles（更新的），next = Old posts（更早的）。
+		// 指向的 via_id 不在本地（未收录 / 未授权）时该侧留空，不臆造链接。
+		if j, ok := viaIndex[a.NavPrevVia]; ok {
+			navs[i].Newer = mkLink(j)
+		}
+		if j, ok := viaIndex[a.NavNextVia]; ok {
+			navs[i].Older = mkLink(j)
+		}
+	}
+	return navs
 }
 
 // articleFileName 生成 <编号>_yyyyMMdd_HHmmss_<标题>.html。
@@ -184,7 +270,16 @@ ul.list{list-style:none;padding:0;margin:0}
 ul.list li{padding:10px 0;border-bottom:1px solid #eaeef2}
 ul.list .t{font-size:.85rem;color:#57606a}
 ul.list li.locked>a{color:#8c959f}
-@media (prefers-color-scheme:dark){body{background:#0d1117;color:#e6edf3}.meta,.scope,.note{color:#9198a1}.note{background:#161b22;border-left-color:#30363d}.warn{color:#e3b341;background:#2d2610;border-left-color:#9e6a03}.tag{background:#13233a;color:#58a6ff}.lock{background:#3d1518;color:#ff7b72}.meta a{color:#58a6ff}ul.list li{border-bottom-color:#21262d}}`
+.artnav{display:flex;gap:12px;margin:36px 0 8px;padding-top:20px;border-top:1px solid #eaeef2}
+.artnav a{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid #d0d7de;border-radius:8px;text-decoration:none;color:inherit;background:#fff}
+.artnav a:hover{background:#f6f8fa;border-color:#8c959f}
+.artnav a.next{text-align:right;justify-content:flex-end}
+.artnav .arrow{font-size:1.4rem;line-height:1;color:#57606a;flex:none}
+.artnav .thumb{width:52px;height:52px;object-fit:cover;border-radius:5px;flex:none;background:#eaeef2}
+.artnav .txt{min-width:0}
+.artnav .lbl{display:block;font-size:.72rem;color:#57606a;margin-bottom:2px}
+.artnav .ttl{display:block;font-size:.88rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (prefers-color-scheme:dark){body{background:#0d1117;color:#e6edf3}.meta,.scope,.note{color:#9198a1}.note{background:#161b22;border-left-color:#30363d}.warn{color:#e3b341;background:#2d2610;border-left-color:#9e6a03}.tag{background:#13233a;color:#58a6ff}.lock{background:#3d1518;color:#ff7b72}.meta a{color:#58a6ff}ul.list li{border-bottom-color:#21262d}.artnav{border-top-color:#21262d}.artnav a{background:#161b22;border-color:#30363d}.artnav a:hover{background:#21262d;border-color:#484f58}.artnav .arrow,.artnav .lbl{color:#9198a1}.artnav .thumb{background:#21262d}}`
 
 func htmlPage(title, body string) string {
 	return "<!DOCTYPE html>\n<html lang=\"ja\">\n<head>\n<meta charset=\"utf-8\">\n" +
@@ -194,7 +289,7 @@ func htmlPage(title, body string) string {
 }
 
 // renderArticle 生成单篇記事的 HTML。
-func renderArticle(a *dal.Article, no int, local map[string]string) string {
+func renderArticle(a *dal.Article, no int, local map[string]string, nav articleNav) string {
 	title := strings.TrimSpace(a.Title)
 	if title == "" {
 		title = fmt.Sprintf("記事 %d", a.ID)
@@ -218,7 +313,44 @@ func renderArticle(a *dal.Article, no int, local map[string]string) string {
 		b.WriteString("<figure><img src=\"" + html.EscapeString(rel) + "\" alt=\"\"></figure>\n")
 	}
 	b.WriteString("<div class=\"body\">\n" + articleBodyHTML(a, local) + "</div>\n")
+	b.WriteString(renderArticleNav(nav))
 	return htmlPage(title, b.String())
+}
+
+// renderArticleNav 渲染同分类内的上一篇 / 下一篇（复刻原文的 New articles / Old posts）。
+func renderArticleNav(nav articleNav) string {
+	if nav.Newer == nil && nav.Older == nil {
+		return ""
+	}
+	link := func(l *articleNavLink, newer bool) string {
+		if l == nil || l.FileName == "" {
+			return ""
+		}
+		label, arrow, cls := "Old posts", "‹", ""
+		if newer {
+			label, arrow, cls = "New articles", "›", "next"
+		}
+		var b strings.Builder
+		if cls != "" {
+			b.WriteString("<a class=\"" + cls + "\" href=\"" + html.EscapeString(l.FileName) + "\">\n")
+		} else {
+			b.WriteString("<a href=\"" + html.EscapeString(l.FileName) + "\">\n")
+		}
+		if !newer {
+			b.WriteString("<span class=\"arrow\">" + arrow + "</span>\n")
+		}
+		if l.Thumb != "" {
+			b.WriteString("<img class=\"thumb\" src=\"" + html.EscapeString(l.Thumb) + "\" alt=\"\">\n")
+		}
+		b.WriteString("<span class=\"txt\"><span class=\"lbl\">" + html.EscapeString(label) +
+			"</span><span class=\"ttl\">" + html.EscapeString(l.Title) + "</span></span>\n")
+		if newer {
+			b.WriteString("<span class=\"arrow\">" + arrow + "</span>\n")
+		}
+		b.WriteString("</a>\n")
+		return b.String()
+	}
+	return "<nav class=\"artnav\">\n" + link(nav.Older, false) + link(nav.Newer, true) + "</nav>\n"
 }
 
 // articleBodyHTML 优先用 body（HTML），否则把 sanitized_body 纯文本转成段落。

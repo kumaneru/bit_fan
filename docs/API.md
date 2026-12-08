@@ -577,6 +577,24 @@ GET  /oauth/authorize?client_id=...&redirect_uri=bitfanuser%3A%2F%2Flogin
 **详情接口不含 `body`（HTML）**，只有 `sanitized_body`。
 `medias` 在详情里是 `null`（列表里是 `[]`）。
 
+> **正文图片怎么拿**：2026-12-09 实测 `/owners/{code}/contents?limit=100` 里
+> 虽然带 `body` 键，但 89 篇全部是空串；`sanitized_body` 是纯文本，`<img>` 被剥掉。
+> 正文图只存在于站点网页 `https://{sub}.bitfan.id/contents/{via_id}` 的
+> `<div class="p-clubArticle__content">…</div>` 内（实测带登录 cookie 才能拿到付费正文）。
+> 该容器外的封面、头像与上下篇导航缩略图都要排除，否则会抓错图。
+> bit_fan 的做法：对已授权的記事，在正文或导航还没抓过时取一次网页，
+> 把容器内 HTML 存进 `articles.body`，再由既有 `<img>` 解析下载到
+> `articles/body_images/`，导出离线页时替换成本地相对路径。
+>
+> **上/下篇导航**：原文网页底部的 `c-clubPaginationA`（New articles / Old posts）
+> 不是接口字段。2026-12-09 实测全部 89 篇：它按**一条时间线**翻页，**不按 Tag 分组**；
+> 拼写错误的 `Infomation`（4 篇）与正确拼写 `Information` 混排，其中一篇的两侧全是
+> `Information`。因此 bit_fan 抓网页时一并记录两个 `<a class="c-clubPaginationA__prev/next"
+> href="/contents/{via_id}">` 的指向，存进 `articles.nav_prev_via` / `nav_next_via`
+> （另用 `nav_fetched` 标记是否已抓过，避免对确实无导航的首尾篇反复重抓）。
+> 导出时按 via_id 关联到本地文章，缩略图复用邻居已下载的封面，链接指向本地 HTML；
+> 目标 via_id 不在本地时该侧留空。老数据（`nav_fetched=0`）降级为同 Tag 相邻导航。
+
 关联接口（点开記事时 App 会一起调）：
 
 | 方法 | 路径 | 说明 |
