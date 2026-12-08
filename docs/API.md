@@ -626,27 +626,36 @@ GET  /oauth/authorize?client_id=...&redirect_uri=bitfanuser%3A%2F%2Flogin
 |---|---|
 | `id` | 数字 ID（**不能**用于取详情，详情必须用 `url_token`） |
 | `url_token` / `url` | 直播页 `https://{sub}.bitfan.id/broadcastings/{url_token}` |
-| `guest_url_token` | 存在但不可用（API 与网页路径均 404） |
+| `guest_url_token` | 直播进行中存在，**下播后该键直接消失**（API 与网页路径均 404） |
 | `title` / `description` | 标题 / 说明 |
-| `type` | `RadioBroadcasting`（电台）/ `VimeoBroadcasting` / `AgoraBroadcasting` / `AgoraMediaGatewayBroadcasting` |
-| `status` / `status_name` | `on_air` / `配信中` |
-| `scheduled_start_datetime` / `actual_start_datetime` | 带 `+09:00` 偏移 |
+| `type` | **实测只有 `RadioBroadcasting`（电台）**。`VimeoBroadcasting` / `AgoraBroadcasting` / `AgoraMediaGatewayBroadcasting` 是接口文档里的其他取值，**从未在真实响应里出现过** |
+| `status` / `status_name` | `on_air` / `配信中` → 下播后 `successful` / `配信終了` |
+| `scheduled_start_datetime` / `actual_start_datetime` | 带 `+09:00` 偏移；**没有结束时间字段** |
 | `disclosure_scope` / `disclosure_scope_code` | 与記事同一套 scope（付费直播形如 `bitfan_course_<id>`） |
 | `authorized` | 当前账号是否已授权观看（未授权时播放器不渲染） |
 | `thumbnail` / `original_thumbnail` | S3 地址，扩展名可能是占位 `.xxx`，实测为 JPEG |
 | `broadcasting_archive` | 回放信息，见下表 |
-| `host_ids` | 仅详情接口返回 |
+| `host_ids` | 仅详情接口返回；**下播后变成 `[]`** |
 | `tippable` / `pro_course_data` / `permitted_platform` / `orientation` / `currently_active_campaign_code` / `view_count_displayable` | 其余元信息 |
 
-`broadcasting_archive`（回放）：
+`broadcasting_archive`（回放）—— **只有下划线字段，实测没有 `audioUrl` 驼峰**：
 
 | 字段 | 说明 |
 |---|---|
-| `upload_status` | `init` 表示回放尚未生成 |
-| `show_status` / `show_start_datetime` / `show_end_datetime` | 回放展示信息 |
-| `url` / `src_url` | 回放地址（生成后才有） |
-| `audioUrl` | 电台型回放音频直链（驼峰写法，与下划线字段混用） |
-| `videoId` / `privacyHash` | 视频型回放的 Vimeo 标识 |
+| `upload_status` | `init`（回放尚未生成）→ `success`（已生成）。实测下播后约 **84 秒**变 `success` |
+| `show_status` | 下播后由 `false` 变 `true` |
+| `show_start_datetime` | 回放**上架**时刻（≈下播时刻，截到分） |
+| `show_end_datetime` | 回放**下架**时刻 = `show_start` + **24 小时**。**不是直播结束时间** |
+| `url` | `https://{sub}.bitfan.id/broadcastings/{token}/broadcasting_archive`，是**需要登录 cookie 的 HTML 页**，不带 cookie 一律 401，**不能当媒体直链** |
+| `src_url` | 真正的媒体直链：S3 预签名（`X-Amz-Expires=86400`），**每次请求 detail 都会重签**；旧签名在有效期内仍可用（不是一次性） |
+| （无视频字段） | 视频型回放的 `videoId` / `privacyHash` **未观察到**，代码不解析 |
+
+回放页 / 直播页里的备用取址方式（都需要带 cookie）：
+
+- 回放页：`<audio id="audipPlayer" src=...>` —— 注意 **`src=` 后面没有引号**，且 `&` 被转义成 `&amp;`，取出来必须 `html.UnescapeString`，否则请求 400。
+- 直播页：`data-archive-audio-url="..."`（同样有 `&amp;` 转义）、`data-archive-active="1"`、`data-archive-finished="0"`、`data-archive-start-datetime`。
+
+预签名的两个坑：**HEAD 一律 403**（签名绑定 HTTP 方法），GET + `Range` 正常返回 206 —— 不要用 HEAD 探活，续传要靠 `Range`。
 
 ### 直播详情：GET /fanclubs/{subdomain_slug}/broadcastings/{url_token}
 
@@ -655,21 +664,24 @@ GET  /oauth/authorize?client_id=...&redirect_uri=bitfanuser%3A%2F%2Flogin
 ### 直播状态（轻量轮询）：GET /fanclubs/{subdomain_slug}/broadcastings/{url_token}/status
 
 ```json
-{ "status": "on_air" }
+{ "status": "on_air" }      // 直播中
+{ "status": "successful" }  // 已结束（**不是 off_air**）
 ```
 
-轮询开播 / 下播最省流量的接口。
+轮询开播 / 下播最省流量的接口，但**比 detail 和直播页 HTML 滞后约 36 秒**；
+只轮它会晚约 40 秒才收尾。下播判断建议用白名单 `== "successful"`，不要用 `!= "on_air"`。
 
 ### 直播评论与打赏：GET /fanclubs/{subdomain_slug}/broadcastings/{url_token}/broadcasting_comments
 
 参数：`page`、`order=latest|oldest`、`only_tip=1`（只看打赏）。
+`per` / `limit` **无效**，固定每页 100 条。
 
 响应 `{"broadcasting_comments": [...], "meta": {...}}`，元素字段：
 
 | 字段 | 说明 |
 |---|---|
 | `id` | 评论 ID |
-| `user{id, nickname, profile_image, active}` | 发送者 |
+| `user{id, nickname, profile_image, profile_image_name, active}` | 发送者（`profile_image_name` 是额外的头像文件名） |
 | `own_flag` / `owner_flag` | 是否我发的 / 是否 fc 主发的 |
 | `body` | 正文 |
 | `heart_count` | 点赞数（可为空） |
@@ -679,16 +691,22 @@ GET  /oauth/authorize?client_id=...&redirect_uri=bitfanuser%3A%2F%2Flogin
 
 同一路径 `POST` 可发评论（bit_fan 只读，不发）。
 
+**`meta.total_pages` 不可信**：实测每翻一页 `total_pages` 都等于 `current_page + 1`，
+只有最后一页才等于真实总页数（一场直播实测 24 页 / 2301 条，第 1 页却报 `total_pages=2`）。
+翻页终止条件**只能信 `meta.next_page`**。
+
 ### 播放器与媒体传输（实测）
 
 - **电台型（`RadioBroadcasting`）直播中走 Agora WebRTC**（SRTP 加密）：
   页面用 `POST /current_user/agora/authorize`（`role` 取 `subscriber`）换取观众 token，
   没有任何可直连的 m3u8 / rtmp / 第三方播放器地址；直播页 HTML 里也没有流地址。
-  只有下播后 `broadcasting_archive.audioUrl` 才是音频直链。
-- **视频型直播页面用 Vimeo**：`VimeoBroadcasting` 走 `https://vimeo.com/event/{eventId}/embed`，
-  没有 eventId 时退回 `https://player.vimeo.com/video/{videoId}`；
-  Agora 型回放同样落在 `https://player.vimeo.com/video/{archive.videoId}?h={privacyHash}`。
-  `eventId` / `videoId` 来自直播页的 `data-event-id` / `data-video-id` 属性。
+  只有下播后 `broadcasting_archive.src_url` 才是音频直链。
+- **视频型直播（Vimeo / HLS）没有任何实测依据**：2026-12-08 核对了关注的 3 个 fc，
+  历史上全部直播只有 1 场，类型 `RadioBroadcasting`。直播页 HTML 里
+  `data-type="RadioBroadcasting"`、带 Agora `data-pubkey` / `data-channel-name`，
+  **没有 `data-video-id` / `data-event-id`，一个 vimeo 字样都没有**
+  （`data-privacy-hash` 存在但为空值；页面里唯一的 iframe 是 Google Tag Manager）。
+  因此 bit_fan **没有实现**视频型下载路径，等真的遇到再补。
 - 未授权（`authorized=false`）时播放器区域根本不渲染，因此拿不到任何流信息。
 
 ### 试过但不存在（404 / 403）
@@ -697,6 +715,21 @@ GET  /oauth/authorize?client_id=...&redirect_uri=bitfanuser%3A%2F%2Flogin
 `.../archives`、`.../{id}/archive`、`/v2/fanclubs/{sub}/broadcastings`、
 `/fanclubs/{sub}/live`、`/stocks/{code}/broadcastings`；
 `/current_user/broadcastings` 返回 403。
+
+另外对单场直播的 42 条猜测子路径全部 404：`broadcasting_hearts` / `hearts` /
+`broadcasting_tips` / `tips` / `broadcasting_campaigns` / `campaigns` /
+`broadcasting_guests` / `guests` / `viewers` / `broadcasting_viewers` /
+`broadcasting_archive` / `archive` / `broadcasting_archives` / `replay` /
+`broadcasting_reactions` / `reactions` / `broadcasting_stamps` / `broadcasting_polls` /
+`polls` / `broadcasting_qa` / `broadcasting_questions` / `broadcasting_tickets` /
+`tickets` / `broadcasting_entry` / `entry` / `broadcasting_status` / `timeline` /
+`broadcasting_timeline` / `chat` / `broadcasting_chats` / `guest` / `guest_url`。
+
+**结论：live 相关只有 5 个接口** —— `broadcastings`（列表）、`now_on_air`、
+`broadcastings/{token}`（详情）、`broadcastings/{token}/status`、
+`broadcastings/{token}/broadcasting_comments`。
+
+列表接口的 `?status=` **过滤参数被忽略**（`?status=successful` 与 `?status=on_air` 返回完全相同的结果）。
 
 ---
 
@@ -766,15 +799,23 @@ GET  /oauth/authorize?client_id=...&redirect_uri=bitfanuser%3A%2F%2Flogin
 
 ### 已解决
 - **`broadcastings[]` / `now_on_air` 元素结构**——已实测，字段表见上文直播小节。
-- **直播流地址**——已确认：电台型直播中走 Agora WebRTC（无 m3u8 / flv 可直连），
-  视频型走 Vimeo；下播后的回放地址在 `broadcasting_archive` 里（`audioUrl` / `src_url` / `videoId`）。
+- **直播流地址**——已确认：电台型直播中走 Agora WebRTC（无 m3u8 / flv 可直连）；
+  下播后的回放地址在 `broadcasting_archive.src_url` 里。视频型**未观察到，未实现**。
 - **直播评论与打赏**——`broadcasting_comments` 接口已确认可用。
+- **下播全流程**——已实测（2026-12-08）：`now_on_air` 变 `null` → `guest_url_token` 消失、
+  `host_ids` 变 `[]` → `show_status` 变 `true` 并填上上架/下架时刻 →
+  `status` 变 `successful`（比 detail 滞后约 36 秒）→ 约 84 秒后 `upload_status=success`
+  且 `src_url` 出现 S3 预签名 mp3。**回放没有被删除**，列表里仍保留该场次。
 
 ### 仍未确认
-1. **回放生成时间**——下播后 `upload_status` 会停在 `init` 一段时间，
-   多久变为可用、以及 `audioUrl` / `src_url` 到底是哪种域名，仍需实际观察。
-2. **视频型直播的完整字段**——目前只抓到电台型；`VimeoBroadcasting` 是否有额外字段未知。
-3. **`/current_user/agora/authorize` 的完整请求体**——`role=subscriber` 有效，
+1. **回放 24 小时后是否被下架**——`show_end_datetime` = 上架 + 24 小时，
+   预签名 `X-Amz-Expires` 也是 86400，两者同时到期；到期后是否还能取到回放未验证。
+2. **视频型直播**——3 个 fc 历史直播全是电台型，`VimeoBroadcasting` / `AgoraBroadcasting` 的字段、播放器与下载方式全部未知，代码里也没有对应实现。
+3. **`status` 的完整取值集合**——只实测到 `on_air` / `successful`，
+   `scheduled` / `failed` / `canceled` 等未证实。
+4. **打赏链路**——实测那场直播 0 条打赏（`only_tip=1` 返回空数组），
+   `amount` / `currency` 的真实形态仍未验证。
+5. **`/current_user/agora/authorize` 的完整请求体**——`role=subscriber` 有效，
    但带 `channel_name` 会 500；bit_fan 走浏览器录制，不需要自己拼这个请求。
-4. **`refresh_token` 续期**——`POST /oauth/token` + `grant_type=refresh_token`，
+6. **`refresh_token` 续期**——`POST /oauth/token` + `grant_type=refresh_token`，
    需确认是否也要 client_secret。

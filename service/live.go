@@ -64,11 +64,12 @@ func SaveBroadcasting(b *bitfan.Broadcasting, ownerCode, subdomain string) (*dal
 	if b.Archive != nil {
 		row.ArchiveStatus = b.Archive.UploadStatus
 		row.ArchiveAudio = b.Archive.AudioURL
-		row.ArchiveVideoID = b.Archive.VideoID
+		// 只存真正的媒体直链（预签名，24 小时后失效）；
+		// archive.url 是需要 cookie 的 HTML 页面，单独存到 archive_page_url。
 		row.ArchiveSrcURL = b.Archive.SrcURL
-		if row.ArchiveSrcURL == "" && b.Archive.URL != nil {
-			row.ArchiveSrcURL = *b.Archive.URL
-		}
+		row.ArchivePageURL = derefStr(b.Archive.URL)
+		row.ArchiveShowStart = derefStr(b.Archive.ShowStartDatetime)
+		row.ArchiveShowEnd = derefStr(b.Archive.ShowEndDatetime)
 	}
 	if len(b.Raw) > 0 {
 		row.RawJSON = string(b.Raw)
@@ -195,13 +196,17 @@ type RecordOptions struct {
 	Root string
 	// OwnerDir 是该 fc 在媒体根目录下的子目录名。
 	OwnerDir string
-	// DirectOnly 为 true 时只用不依赖浏览器的方式（直链 / Vimeo HLS），失败即报错。
+	// DirectOnly 为 true 时只用不依赖浏览器的方式（回放直链），失败即报错。
 	DirectOnly bool
 	// BrowserPath 为空时自动查找本机 Edge / Chrome。
 	BrowserPath string
 	// ReplayWait 是下播后等待站点生成回放的最长时间（0 表示默认 15 分钟）。
 	ReplayWait time.Duration
-	Log        func(format string, args ...any)
+	// KeepRecording 为 true 时，补抓到完整回放后仍保留直播期间的录制文件。
+	// 默认 false：回放是整场，直播录制只覆盖「检测到开播之后」的部分，内容重叠且更残缺，
+	// 回放到手后就把录制删掉；回放拿不到时录制一定会保留。
+	KeepRecording bool
+	Log           func(format string, args ...any)
 }
 
 // RecordOutcome 是一次录制的结果。
@@ -213,7 +218,7 @@ type RecordOutcome struct {
 
 // RecordLive 录制一场直播，同时轮询抓取直播评论与打赏。
 //
-// 优先尝试不依赖浏览器的直接下载（回放直链 / Vimeo HLS）；
+// 优先尝试不依赖浏览器的直接下载（回放直链）；
 // 不可用时回退到浏览器录制（Agora WebRTC 实时流）。
 func RecordLive(ctx context.Context, opts RecordOptions) (*RecordOutcome, error) {
 	logf := opts.Log
@@ -256,7 +261,7 @@ func RecordLive(ctx context.Context, opts RecordOptions) (*RecordOutcome, error)
 	var err error
 
 	if !opts.DirectOnly {
-		// 先试一次不依赖浏览器的路径（直播已结束有回放、或 Vimeo 型）。
+		// 先试一次不依赖浏览器的路径（直播已结束且回放已生成）。
 		if res, derr := TryDirect(ctx, opts.Client, b, outDir, logf); derr == nil {
 			outcome = &RecordOutcome{Path: res.Path, Bytes: res.Bytes, Method: res.Method}
 		} else if b.OnAir() {
@@ -283,7 +288,7 @@ func RecordLive(ctx context.Context, opts RecordOptions) (*RecordOutcome, error)
 				return false
 			}
 			if time.Since(lastPoll) < 20*time.Second {
-				return lastStatus != "" && lastStatus != "on_air"
+				return endedStatus(lastStatus)
 			}
 			lastPoll = time.Now()
 			st, err := opts.Client.BroadcastingStatus(opts.Subdomain, b.URLToken)
@@ -291,7 +296,7 @@ func RecordLive(ctx context.Context, opts RecordOptions) (*RecordOutcome, error)
 				return false
 			}
 			lastStatus = st
-			if st != "on_air" {
+			if endedStatus(st) {
 				logf("检测到直播已下播（status=%s）", st)
 				return true
 			}
@@ -332,7 +337,13 @@ func RecordLive(ctx context.Context, opts RecordOptions) (*RecordOutcome, error)
 		refreshCommentStats(b.ID)
 		// 直播录制只能覆盖「检测到开播之后」的部分：下播后再补抓完整回放。
 		if !opts.DirectOnly {
-			fetchReplayAfterEnd(ctx, opts, b, outDir, outcome.Path, logf)
+			if replay := fetchReplayAfterEnd(ctx, opts, b, outDir, outcome.Path, logf); replay != nil {
+				if !opts.KeepRecording {
+					dropLiveRecording(b.ID, outcome.Path, replay.Path, logf)
+					// 录制已删，返回结果改成回放，避免命令行打印一个不存在的路径。
+					outcome = replay
+				}
+			}
 		}
 		return outcome, nil
 	}
@@ -342,13 +353,26 @@ func RecordLive(ctx context.Context, opts RecordOptions) (*RecordOutcome, error)
 	return nil, err
 }
 
+// endedStatus 判断直播状态是否表示「已结束」。
+//
+// 实测取值只有 on_air（直播中）与 successful（已结束）。
+// 这里用白名单而不是 `!= "on_air"`：空串、接口异常值或将来新增的中间态
+// 都不应被当成下播，否则会提前收尾、把没录完的直播截断。
+func endedStatus(st string) bool { return st == "successful" }
+
 // fetchReplayAfterEnd 下播后重新查回放信息，有可用回放就整段下载。
 //
 // 回放通常不是下播瞬间就生成（upload_status 会先停在 init），
 // 因此这里按间隔轮询一段时间，直到拿到回放或超时。
-func fetchReplayAfterEnd(ctx context.Context, opts RecordOptions, b *bitfan.Broadcasting, outDir, recordPath string, logf func(string, ...any)) {
+//
+// 实测（2026-12-08）：下播后约 84 秒回放就绪；src_url 是 24 小时预签名，
+// 每次请求 detail 都会重签。所以下载失败**不能直接放弃**——
+// 下一轮重新拉 detail 就能拿到新签名，最多连续失败 maxReplayFailures 次才退出。
+//
+// 成功时返回回放结果（调用方据此决定是否删掉直播期间的录制），失败/超时返回 nil。
+func fetchReplayAfterEnd(ctx context.Context, opts RecordOptions, b *bitfan.Broadcasting, outDir, recordPath string, logf func(string, ...any)) *RecordOutcome {
 	if opts.Subdomain == "" || b.URLToken == "" || opts.Client == nil {
-		return
+		return nil
 	}
 	wait := opts.ReplayWait
 	if wait <= 0 {
@@ -356,9 +380,17 @@ func fetchReplayAfterEnd(ctx context.Context, opts RecordOptions, b *bitfan.Broa
 	}
 	deadline := time.Now().Add(wait)
 	lastStatus := ""
+	failures := 0
+	const maxReplayFailures = 5
 	for {
 		detail, err := opts.Client.BroadcastingDetail(opts.Subdomain, b.URLToken)
-		if err == nil && detail != nil {
+		if err != nil {
+			logf("[warn] 查询回放信息失败: %v", err)
+		} else if detail != nil {
+			// 下播后的状态与归档字段必须落库，否则本地会一直停在 on_air / init。
+			if _, serr := SaveBroadcasting(detail, opts.OwnerCode, opts.Subdomain); serr != nil {
+				logf("[warn] 回放信息落库失败: %v", serr)
+			}
 			status := ""
 			if detail.Archive != nil {
 				status = detail.Archive.UploadStatus
@@ -371,33 +403,102 @@ func fetchReplayAfterEnd(ctx context.Context, opts RecordOptions, b *bitfan.Broa
 				logf("发现完整回放，开始补抓 ...")
 				res, derr := TryDirect(ctx, opts.Client, detail, outDir, logf)
 				if derr != nil {
-					logf("[warn] 补抓回放失败: %v", derr)
-					return
-				}
-				// 与直播录制文件重名时加后缀，避免互相覆盖。
-				if recordPath != "" && res.Path == recordPath {
-					ext := filepath.Ext(res.Path)
-					renamed := strings.TrimSuffix(res.Path, ext) + "_replay" + ext
-					if os.Rename(res.Path, renamed) == nil {
-						res.Path = renamed
+					failures++
+					logf("[warn] 补抓回放失败（第 %d/%d 次）: %v", failures, maxReplayFailures, derr)
+					if failures >= maxReplayFailures {
+						logf("补抓连续失败 %d 次，放弃（下一轮 detail 会给新签名，可稍后重试）", maxReplayFailures)
+						return nil
 					}
+					// 预签名可能已失效：继续轮询，下一轮会重新拉 detail 拿到新签名。
+				} else {
+					// 与直播录制文件重名时加后缀，避免互相覆盖。
+					if recordPath != "" && res.Path == recordPath {
+						ext := filepath.Ext(res.Path)
+						renamed := strings.TrimSuffix(res.Path, ext) + "_replay" + ext
+						if os.Rename(res.Path, renamed) == nil {
+							res.Path = renamed
+						}
+					}
+					_ = dal.SaveBroadcastReplay(b.ID, res.Path, res.Bytes)
+					logf("回放已保存: %s（%s，%.1f MB）", res.Path, res.Method, float64(res.Bytes)/(1<<20))
+					return &RecordOutcome{Path: res.Path, Bytes: res.Bytes, Method: res.Method}
 				}
-				_ = dal.SaveBroadcastReplay(b.ID, res.Path, res.Bytes)
-				logf("回放已保存: %s（%s，%.1f MB）", res.Path, res.Method, float64(res.Bytes)/(1<<20))
-				return
 			}
 		}
 		if time.Now().After(deadline) {
 			logf("等待 %s 站点仍未提供回放（最后状态: %s），本次只有直播期间的录制",
 				wait, nonEmpty(lastStatus, "无"))
-			return
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return
-		case <-time.After(60 * time.Second):
+			return nil
+		case <-time.After(20 * time.Second):
 		}
 	}
+}
+
+// dropLiveRecording 补抓到完整回放后，删掉直播期间的那份录制。
+//
+// 为什么删：浏览器录制只能覆盖「检测到开播之后」的部分，回放是整场，
+// 两者内容重叠且录制更残缺，留着只是白占空间。
+// 为什么可能不删：回放是唯一一份完整音频，**必须先确认它真的落盘且不是 HTML 页面**
+// （历史上出现过把需要 cookie 的回放页当成媒体下载的情况），否则保留录制。
+func dropLiveRecording(id int64, recordPath, replayPath string, logf func(string, ...any)) {
+	if recordPath == "" || replayPath == "" || recordPath == replayPath {
+		return
+	}
+	if ok, reason := liveRecordingDroppable(recordPath, replayPath); !ok {
+		logf("[warn] %s，保留直播录制: %s", reason, filepath.Base(recordPath))
+		return
+	}
+	if err := os.Remove(recordPath); err != nil && !os.IsNotExist(err) {
+		logf("[warn] 删除直播录制失败（数据库记录保持不变）: %v", err)
+		return
+	}
+	if err := dal.ClearBroadcastRecord(id); err != nil {
+		logf("[warn] 清理录制记录失败: %v", err)
+	}
+	logf("已删除直播期间的录制（完整回放已保存）: %s", filepath.Base(recordPath))
+}
+
+// liveRecordingDroppable 判断回放是否可靠到可以删掉直播录制；返回 (可删, 不可删的原因)。
+func liveRecordingDroppable(recordPath, replayPath string) (bool, string) {
+	if recordPath == "" || replayPath == "" || recordPath == replayPath {
+		return false, "录制或回放路径为空/相同"
+	}
+	fi, err := os.Stat(replayPath)
+	if err != nil {
+		return false, "回放文件不存在"
+	}
+	if fi.Size() <= 0 {
+		return false, "回放文件为空"
+	}
+	if !looksLikeMedia(replayPath) {
+		return false, "回放文件不是媒体（疑似错误页）"
+	}
+	return true, ""
+}
+
+// looksLikeMedia 判断文件是不是媒体（而不是 HTML / JSON 之类的错误页）。
+func looksLikeMedia(p string) bool {
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, 512)
+	n, _ := f.Read(head)
+	head = head[:n]
+	if n == 0 {
+		return false
+	}
+	trimmed := strings.TrimLeft(string(head), " \t\r\n\ufeff")
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "<") || strings.HasPrefix(lower, "{") {
+		return false
+	}
+	return true
 }
 
 // ---------------------------------------------------------------------------
@@ -603,10 +704,9 @@ func liveTypeLabel(t string) string {
 	switch t {
 	case "RadioBroadcasting":
 		return "电台"
-	case "VimeoBroadcasting":
-		return "视频（Vimeo）"
-	case "AgoraBroadcasting", "AgoraMediaGatewayBroadcasting":
-		return "视频（Agora）"
+	case "VimeoBroadcasting", "AgoraBroadcasting", "AgoraMediaGatewayBroadcasting":
+		// 这几种类型至今没有真实场次，只按接口给的类型名原样展示。
+		return t
 	case "":
 		return "未知类型"
 	default:

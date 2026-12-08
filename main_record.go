@@ -77,7 +77,7 @@ func describeTarget(t onAirTarget) string {
 }
 
 // recordTarget 录制一场直播。
-func recordTarget(ctx context.Context, gf globalFlags, t onAirTarget, directOnly bool, browserPath string, replayWait time.Duration) (*service.RecordOutcome, error) {
+func recordTarget(ctx context.Context, gf globalFlags, t onAirTarget, directOnly bool, browserPath string, replayWait time.Duration, keepRecording bool) (*service.RecordOutcome, error) {
 	client := newClient(gf)
 	if err := client.EnsureAuth(); err != nil {
 		return nil, err
@@ -87,16 +87,17 @@ func recordTarget(ctx context.Context, gf globalFlags, t onAirTarget, directOnly
 		fmt.Println("[warn] 当前账号未授权这场直播，可能录不到内容")
 	}
 	return service.RecordLive(ctx, service.RecordOptions{
-		Client:       client,
-		Broadcasting: t.B,
-		OwnerCode:    t.OwnerCode,
-		Subdomain:    t.Subdomain,
-		Root:         config.MediaRoot(),
-		OwnerDir:     t.OwnerDir,
-		DirectOnly:   directOnly,
-		BrowserPath:  browserPath,
-		ReplayWait:   replayWait,
-		Log:          func(format string, args ...any) { fmt.Printf(format+"\n", args...) },
+		Client:        client,
+		Broadcasting:  t.B,
+		OwnerCode:     t.OwnerCode,
+		Subdomain:     t.Subdomain,
+		Root:          config.MediaRoot(),
+		OwnerDir:      t.OwnerDir,
+		DirectOnly:    directOnly,
+		BrowserPath:   browserPath,
+		ReplayWait:    replayWait,
+		KeepRecording: keepRecording,
+		Log:           func(format string, args ...any) { fmt.Printf(format+"\n", args...) },
 	})
 }
 
@@ -112,10 +113,11 @@ func printRecordOutcome(o *service.RecordOutcome) {
 
 func cmdRecord(args []string, gf globalFlags) error {
 	fs := flag.NewFlagSet("record", flag.ContinueOnError)
-	direct := fs.Bool("direct", false, "只用不依赖浏览器的方式（回放直链 / Vimeo HLS），失败即报错")
+	direct := fs.Bool("direct", false, "只用不依赖浏览器的方式（回放直链），失败即报错")
 	browser := fs.String("browser", "", "指定浏览器可执行文件路径（默认自动查找 Edge / Chrome）")
 	maxDur := fs.Duration("max-duration", 0, "最多录多久后自动停止，例如 30s / 2m（默认录到下播或 Ctrl+C）")
 	replayWait := fs.Duration("replay-wait", 0, "下播后等待站点生成回放的最长时间（默认 15m）")
+	keepRec := fs.Bool("keep-recording", false, "补抓到完整回放后仍保留直播期间的录制文件（默认回放到手就删录制）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -159,7 +161,7 @@ func cmdRecord(args []string, gf globalFlags) error {
 
 	var failed int
 	for _, t := range targets {
-		outcome, err := recordTarget(ctx, gf, t, *direct, *browser, *replayWait)
+		outcome, err := recordTarget(ctx, gf, t, *direct, *browser, *replayWait, *keepRec)
 		if err != nil {
 			failed++
 			fmt.Println("[warn] 录制失败:", err)
@@ -217,7 +219,7 @@ func offerRecord(gf globalFlags) {
 	}()
 
 	for _, t := range targets {
-		outcome, err := recordTarget(ctx, gf, t, false, gf.browser, 0)
+		outcome, err := recordTarget(ctx, gf, t, false, gf.browser, 0, false)
 		if err != nil {
 			fmt.Println("[warn] 录制失败:", err)
 			continue
@@ -246,8 +248,11 @@ func newAutoRecorder(gf globalFlags) *autoRecorder {
 // Close 停止所有录制。
 func (a *autoRecorder) Close() { a.cancel() }
 
-// Watch 额外开一个轻量轮询（默认 20 秒），不必等同步间隔就能发现开播，
-// 尽量缩短「开播 → 开始录制」之间漏掉的时间（Agora 直播流不能回溯）。
+// Watch 额外开一个轻量轮询（默认 5 秒，由 live 的 --poll 控制），
+// 不必等同步间隔就能发现开播，尽量缩短「开播 → 开始录制」之间漏掉的时间
+// （Agora 直播流不能回溯，漏掉的部分只能靠下播后的回放补）。
+//
+// 注意：这个间隔与 --interval（同步间隔，默认 3m）完全无关。
 func (a *autoRecorder) Watch(every time.Duration) {
 	if a.gf.noRecord {
 		return
@@ -282,7 +287,7 @@ func (a *autoRecorder) Tick() {
 		a.running[t.B.ID] = true
 		go func(t onAirTarget) {
 			defer func() { a.running[t.B.ID] = false }()
-			outcome, err := recordTarget(a.ctx, a.gf, t, false, a.gf.browser, 0)
+			outcome, err := recordTarget(a.ctx, a.gf, t, false, a.gf.browser, 0, false)
 			if err != nil {
 				if a.ctx.Err() == nil {
 					fmt.Printf("[warn] 直播录制失败（%s）: %v\n", describeTarget(t), err)

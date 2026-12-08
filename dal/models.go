@@ -196,10 +196,20 @@ type Broadcasting struct {
 	Thumbnail              string `gorm:"column:thumbnail" json:"thumbnail"`
 	Tippable               bool   `gorm:"column:tippable" json:"tippable"`
 	// Archive* 保存回放信息。
-	ArchiveStatus  string `gorm:"column:archive_status" json:"archive_status"`
-	ArchiveAudio   string `gorm:"column:archive_audio" json:"archive_audio"`
-	ArchiveVideoID string `gorm:"column:archive_video_id" json:"archive_video_id"`
-	ArchiveSrcURL  string `gorm:"column:archive_src_url" json:"archive_src_url"`
+	//
+	// 旧的 archive_video_id 列（视频型回放的 Vimeo 标识）已不再读写：
+	// 截至 2026-12-08 只观察到 RadioBroadcasting，视频型没有任何真实场次可验证。
+	// 老数据库里的这一列会被 AutoMigrate 保留（gorm 不删列），不影响读写。
+	ArchiveStatus string `gorm:"column:archive_status" json:"archive_status"`
+	ArchiveAudio  string `gorm:"column:archive_audio" json:"archive_audio"`
+	// ArchiveSrcURL 是媒体直链（S3 预签名，24 小时后失效，不可长期依赖）。
+	ArchiveSrcURL string `gorm:"column:archive_src_url" json:"archive_src_url"`
+	// ArchivePageURL 是回放页（…/broadcasting_archive），需要登录 cookie 才能打开。
+	ArchivePageURL string `gorm:"column:archive_page_url" json:"archive_page_url"`
+	// ArchiveShowStart / ArchiveShowEnd 是回放的上架 / 下架时刻。
+	// 注意 ArchiveShowEnd 是「下播 + 24 小时」，不是直播结束时间。
+	ArchiveShowStart string `gorm:"column:archive_show_start" json:"archive_show_start"`
+	ArchiveShowEnd   string `gorm:"column:archive_show_end" json:"archive_show_end"`
 	// Record* 保存本地录制结果。
 	RecordPath   string `gorm:"column:record_path" json:"record_path"`
 	RecordMethod string `gorm:"column:record_method" json:"record_method"`

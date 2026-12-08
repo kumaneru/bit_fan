@@ -165,6 +165,17 @@ func SaveBroadcastRecord(id int64, path, method string, bytes int64, at int64) e
 	}).Error
 }
 
+// ClearBroadcastRecord 清空本地录制结果（补抓到完整回放、录制文件已删除时调用）。
+func ClearBroadcastRecord(id int64) error {
+	dbLock.Lock()
+	defer dbLock.Unlock()
+	return db.Model(&Broadcasting{}).Where("id = ?", id).Updates(map[string]any{
+		"record_path":   "",
+		"record_method": "",
+		"record_bytes":  0,
+	}).Error
+}
+
 // SaveBroadcastReplay 记录下播后补抓的完整回放文件。
 func SaveBroadcastReplay(id int64, path string, bytes int64) error {
 	dbLock.Lock()

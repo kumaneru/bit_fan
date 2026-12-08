@@ -226,16 +226,18 @@ func printUsage() {
   login             登录一次（账号密码），登录态写入 session.json 长期复用
   status            查看登录状态、代理、数据库与媒体目录
   logout            清除本地会话
-  live [--interval 3m]    保活监控：按间隔循环同步，同时续期登录态（Ctrl+C 退出）
-                          检测到开播会自动开始录制，下播自动收尾
+  live [--interval 3m] [--poll 5s]
+                          保活监控：按 --interval 循环同步，同时续期登录态（Ctrl+C 退出）
+                          --interval 是「同步间隔」，与开播检测无关；
+                          开播检测是独立轮询，默认 5 秒（--poll），检测到开播立即开始录制
   record [--direct] [--browser PATH]
                           立即录制当前正在直播的直播（同时抓评论与打赏）
-                          --direct 只用不依赖浏览器的方式（回放直链 / Vimeo HLS / yt-dlp）
+                          --direct 只用不依赖浏览器的方式（回放直链），失败即报错
 
 录制说明:
   直播中 · Agora WebRTC 实时流 → 用本机 Edge / Chrome 无头模式录制（自动查找，无需安装依赖）
-  直播中 · Vimeo 型直播        → 直接拉 HLS（有 ffmpeg 用 ffmpeg，否则内置分片下载）
-  已下播 · 有回放              → 直链直接下载，或用 yt-dlp / HLS 抓取
+  已下播 · 有回放              → 回放直链直接下载（失败自动重取新签名重试，可断点续传）
+  视频型直播（Vimeo / HLS）    → 暂未实现：至今只观察到电台型，等真的遇到再补
   录制文件: <media_dir>/<fc 名>/live/yyyyMMdd_HHmmss_<标题>.<扩展名>
   评论与打赏: 录制期间同步抓取，存库并导出到同一目录的网页
 
@@ -667,6 +669,7 @@ func cmdLive(args []string, gf globalFlags) error {
 		def = gf.interval
 	}
 	interval := fs.Duration("interval", def, "同步间隔，例如 1m / 10m")
+	poll := fs.Duration("poll", 5*time.Second, "开播检测间隔（独立于同步间隔），例如 5s / 10s")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -675,6 +678,9 @@ func cmdLive(args []string, gf globalFlags) error {
 	}
 	if *interval < 30*time.Second {
 		return errors.New("间隔不能小于 30 秒")
+	}
+	if *poll < time.Second {
+		return errors.New("开播检测间隔不能小于 1 秒")
 	}
 
 	syncer, err := buildSyncer(gf)
@@ -685,7 +691,7 @@ func cmdLive(args []string, gf globalFlags) error {
 
 	rec := newAutoRecorder(gf)
 	defer rec.Close()
-	rec.Watch(20 * time.Second)
+	rec.Watch(*poll)
 
 	// 日志先进缓冲：只有首轮或本轮有新内容才完整打印，否则只给一行心跳（warn 始终打印）。
 	var buf bytes.Buffer

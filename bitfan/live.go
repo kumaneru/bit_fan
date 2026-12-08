@@ -13,8 +13,12 @@ import (
 
 // BroadcastingArchive 是直播回放（归档）信息。
 //
-// 字段名在接口里有两套写法：下划线（upload_status / src_url）与驼峰
-// （audioUrl / videoId），这里两套都解析，原始 JSON 另存一份。
+// 字段名在接口里有两套写法：下划线（upload_status / src_url）与驼峰（audioUrl），
+// 这里两套都解析，原始 JSON 另存一份。
+//
+// 视频型回放的标识字段（videoId / privacyHash / eventId）**没有解析**：
+// 截至 2026-12-08，关注的 3 个 fc 只出现过 RadioBroadcasting，
+// 这些字段从未在真实响应里出现过，等真的遇到视频型直播再补。
 type BroadcastingArchive struct {
 	UploadStatus      string  `json:"upload_status"`
 	ShowStatus        bool    `json:"show_status"`
@@ -24,20 +28,17 @@ type BroadcastingArchive struct {
 	SrcURL            string  `json:"src_url"`
 	// AudioURL 是电台型直播结束后生成的音频直链。
 	AudioURL string `json:"audioUrl"`
-	// VideoID / PrivacyHash 是视频型直播结束后的 Vimeo 回放标识。
-	VideoID     string `json:"videoId"`
-	PrivacyHash string `json:"privacyHash"`
-	// EventID 是直播进行中 Vimeo 事件页使用的标识。
-	EventID string `json:"eventId"`
 }
 
-// Available 判断回放是否已经可用（有可下载的地址）。
+// Available 判断回放是否已经可用（有可下载的媒体地址）。
+//
+// 注意：URL（…/broadcasting_archive）是**需要登录 cookie 的 HTML 页面**，
+// 实测不带 cookie 一律 401，不能当媒体直链，所以不算「可用」。
 func (a *BroadcastingArchive) Available() bool {
 	if a == nil {
 		return false
 	}
-	return a.SrcURL != "" || a.AudioURL != "" || a.VideoID != "" ||
-		(a.URL != nil && *a.URL != "")
+	return a.SrcURL != "" || a.AudioURL != ""
 }
 
 // Broadcasting 是一场直播。
@@ -71,6 +72,14 @@ func (b *Broadcasting) OnAir() bool {
 	return b != nil && b.Status == "on_air"
 }
 
+// Ended 判断直播是否已经结束。
+//
+// 用白名单而不是 `!= "on_air"`：空串、接口异常值或将来新增的中间态
+// （如 scheduled）都不应被当成「已下播」而提前收尾。
+func (b *Broadcasting) Ended() bool {
+	return b != nil && b.Status == "successful"
+}
+
 // IsVideo 判断是否为带画面的直播类型。
 func (b *Broadcasting) IsVideo() bool {
 	if b == nil {
@@ -92,7 +101,9 @@ type BroadcastComment struct {
 		ID           int64  `json:"id"`
 		Nickname     string `json:"nickname"`
 		ProfileImage string `json:"profile_image"`
-		Active       bool   `json:"active"`
+		// ProfileImageName 是接口额外返回的头像文件名（代码原先未解析）。
+		ProfileImageName string `json:"profile_image_name"`
+		Active           bool   `json:"active"`
 	} `json:"user"`
 	OwnFlag      bool            `json:"own_flag"`
 	OwnerFlag    bool            `json:"owner_flag"`
@@ -168,15 +179,6 @@ func fillArchiveLoose(dst *BroadcastingArchive, src map[string]any) {
 	if dst.AudioURL == "" {
 		dst.AudioURL = str("audio_url", "audioUrl")
 	}
-	if dst.VideoID == "" {
-		dst.VideoID = str("video_id", "videoId")
-	}
-	if dst.PrivacyHash == "" {
-		dst.PrivacyHash = str("privacy_hash", "privacyHash", "h")
-	}
-	if dst.EventID == "" {
-		dst.EventID = str("event_id", "eventId")
-	}
 	if dst.SrcURL == "" {
 		dst.SrcURL = str("srcUrl", "src_url")
 	}
@@ -208,7 +210,10 @@ func (c *Client) BroadcastingDetail(subdomain, urlToken string) (*Broadcasting, 
 	return parseBroadcasting(body)
 }
 
-// BroadcastingStatus 取直播状态（最轻量的轮询接口），返回 on_air / off_air 等。
+// BroadcastingStatus 取直播状态（最轻量的轮询接口）。
+//
+// 实测取值：on_air（直播中）/ successful（已结束）。
+// 注意这个接口比 detail 和直播页 HTML **滞后约 36 秒**，只轮它会晚收尾。
 func (c *Client) BroadcastingStatus(subdomain, urlToken string) (string, error) {
 	var out struct {
 		Status string `json:"status"`
@@ -259,6 +264,11 @@ func (c *Client) BroadcastingComments(subdomain, urlToken string, page int, orde
 // AllBroadcastingComments 翻页取直播评论，每取一页回调一次（便于边抓边落库）。
 //
 // maxPages <= 0 表示不限页数；known 用于跳过本地已有的 id（返回是否还有新内容）。
+//
+// 终止条件**只信 meta.next_page**：实测 meta.total_pages 不可靠——
+// 每翻一页 total_pages 都等于 current_page + 1，只有最后一页才等于真实总页数
+// （实测一场直播 24 页 / 2301 条，第 1 页却报 total_pages=2）。
+// 用 `page >= meta.TotalPages` 会在接口某天返回 total_pages == current_page 时漏页。
 func (c *Client) AllBroadcastingComments(subdomain, urlToken string, order string, maxPages int, onPage func([]BroadcastComment) error) error {
 	page := 1
 	for {
@@ -274,7 +284,7 @@ func (c *Client) AllBroadcastingComments(subdomain, urlToken string, order strin
 				return err
 			}
 		}
-		if meta == nil || meta.NextPage == 0 || page >= meta.TotalPages {
+		if meta == nil || meta.NextPage == 0 {
 			return nil
 		}
 		if maxPages > 0 && page >= maxPages {
