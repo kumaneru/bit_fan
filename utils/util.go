@@ -154,6 +154,9 @@ func ExtFromContentType(ct string) string {
 		return ".bmp"
 	case "video/mp4":
 		return ".mp4"
+	case "application/mp4":
+		// S3 上的视频常以 application/mp4 下发（实测 bitfan 即如此）。
+		return ".mp4"
 	case "video/quicktime":
 		return ".mov"
 	case "audio/mpeg", "audio/mp3":

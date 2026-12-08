@@ -68,6 +68,11 @@ type SyncParams struct {
 	ChatImagesScope string
 	// OwnerImageDir fc 主（owner_flag=true）发的图片额外副本目录名。
 	OwnerImageDir string
+	// ChatVideosDir 聊天视频存放目录名（相对 fc 目录）。
+	// 视频不随 ChatImagesScope 拆分，统一放在 fc 下一层。
+	ChatVideosDir string
+	// OwnerVideoDir fc 主（owner_flag=true）发的视频额外副本目录名。
+	OwnerVideoDir string
 	// DownloadArticleBodyImages 是否解析記事正文 HTML 里的 <img> 并下载。
 	DownloadArticleBodyImages bool
 	// DownloadProfileMedia 是否下载站点头像/封面。
@@ -83,6 +88,8 @@ var Sync = SyncParams{
 	DownloadMedia:             true,
 	ChatImagesScope:           "fc",
 	OwnerImageDir:             "owner_images",
+	ChatVideosDir:             "chat_videos",
+	OwnerVideoDir:             "owner_videos",
 	DownloadArticleBodyImages: true,
 	DownloadProfileMedia:      true,
 }

@@ -321,7 +321,13 @@ type ChatContent struct {
 	ThumbnailURL    string          `json:"thumbnail_url"`
 	ThumbnailWidth  int             `json:"thumbnail_width"`
 	ThumbnailHeight int             `json:"thumbnail_height"`
-	Raw             json.RawMessage `json:"-"`
+	// 视频（type=ChatVideo）专用字段；与图片字段互斥。
+	// video_url 是不带预签名的 S3 公开直链，不会过期。
+	VideoURL          string          `json:"video_url"`
+	VideoThumbnailURL string          `json:"video_thumbnail_url"`
+	VideoWidth        int             `json:"video_width"`
+	VideoHeight       int             `json:"video_height"`
+	Raw               json.RawMessage `json:"-"`
 }
 
 // Chat 是一条消息（聚合）。
@@ -556,10 +562,24 @@ func (c *Client) Chats(stockSlug string, q ChatsQuery) ([]Chat, *ChatMeta, error
 			return nil, nil, fmt.Errorf("解析聊天消息失败: %v", err)
 		}
 		ch.Raw = item
+		// 单条 content 的原始 JSON 直接取接口返回值。
+		// 不能用 json.Marshal(结构体) 重新序列化——那样结构体里没有的字段
+		// （例如视频的 video_url）会被丢掉，raw_json 就不再是完整快照。
+		var rawContents struct {
+			ChatContents []json.RawMessage `json:"chat_contents"`
+		}
+		if err := json.Unmarshal(item, &rawContents); err == nil {
+			for i := range ch.ChatContents {
+				if i < len(rawContents.ChatContents) {
+					ch.ChatContents[i].Raw = rawContents.ChatContents[i]
+				}
+			}
+		}
 		for i := range ch.ChatContents {
-			// 单条 content 的原始 JSON 单独再取一次，便于完整落库。
-			if b, err := json.Marshal(ch.ChatContents[i]); err == nil {
-				ch.ChatContents[i].Raw = b
+			if len(ch.ChatContents[i].Raw) == 0 {
+				if b, err := json.Marshal(ch.ChatContents[i]); err == nil {
+					ch.ChatContents[i].Raw = b
+				}
 			}
 		}
 		chats = append(chats, ch)

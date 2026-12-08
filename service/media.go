@@ -127,6 +127,9 @@ func defaultExtForKind(kind string) string {
 
 // download 真正执行下载并落盘。
 func (d *Downloader) download(req MediaRequest, urlKey, subDir, fileName string) (string, error) {
+	if req.Kind == "movie" {
+		return d.downloadStream(req, urlKey, subDir, fileName)
+	}
 	body, contentType, err := d.Client.DownloadBytes(req.URL)
 	if err != nil && req.Source == "article" && subDir == "articles" {
 		body, contentType, err = d.Client.RetryArticleCover(req.SourceID, req.articlePage, req.URL, err)
@@ -205,6 +208,85 @@ func (d *Downloader) download(req MediaRequest, urlKey, subDir, fileName string)
 	d.Stats.Downloaded++
 	d.logf("  [media] %s (%d KB)", fullPath, len(body)/1024)
 	return fullPath, nil
+}
+
+// downloadStream 流式下载大文件（视频）。
+//
+// 与 download 的差别只有两点：不把响应整体读进内存（边写盘边算 MD5），
+// 以及不做記事封面的签名重试（视频是不带预签名的公开直链，不会过期）。
+// 文件命名规则与图片完全一致：yyyyMMdd_HHmmss_ + 原始文件名，扩展名以真实内容为准。
+func (d *Downloader) downloadStream(req MediaRequest, urlKey, subDir, fileName string) (string, error) {
+	dir := filepath.Join(d.Root, req.OwnerDir, filepath.FromSlash(subDir))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		d.Stats.Failed++
+		return "", fmt.Errorf("创建目录失败: %v", err)
+	}
+
+	stem, ext := utils.SplitExt(fileName)
+	if ext == "" {
+		ext = defaultExtForKind(req.Kind)
+	}
+	// 先写临时文件，扩展名确定后再改名，避免中断留下半个文件。
+	tmp := filepath.Join(dir, stem+ext+".part")
+	n, contentType, md5sum, err := d.Client.DownloadToFile(req.URL, tmp)
+	if err != nil {
+		d.Stats.Failed++
+		_ = os.Remove(tmp)
+		record := &dal.Media{
+			OwnerCode: req.OwnerCode, Source: req.Source, SourceID: req.SourceID,
+			Kind: req.Kind, URLKey: urlKey, URL: req.URL, SubDir: subDir,
+			FileName: fileName, Error: err.Error(), MediaTime: req.Time.Format(time.RFC3339),
+		}
+		_ = dal.SaveMedia(record)
+		return "", err
+	}
+
+	if detected := utils.ExtFromContentType(contentType); detected != "" {
+		ext = detected
+	} else if detected := utils.ExtFromMagic(readFileHead(tmp)); detected != "" {
+		ext = detected
+	}
+	fileName = stem + ext
+	fullPath := filepath.Join(dir, fileName)
+	if err := os.Rename(tmp, fullPath); err != nil {
+		_ = os.Remove(tmp)
+		d.Stats.Failed++
+		return "", fmt.Errorf("重命名文件失败: %v", err)
+	}
+
+	record := &dal.Media{
+		OwnerCode: req.OwnerCode, Source: req.Source, SourceID: req.SourceID,
+		Kind: req.Kind, URLKey: urlKey, URL: req.URL, SubDir: subDir,
+		FileName: fileName, LocalPath: fullPath, Bytes: n,
+		MD5: md5sum, ContentType: contentType,
+		MediaTime: req.Time.Format(time.RFC3339), DownloadedAt: dal.Now(),
+	}
+
+	if req.OwnerCopy {
+		if err := d.ensureOwnerCopy(record, req); err != nil {
+			d.logf("  [warn] 复制 owner 视频失败: %v", err)
+		}
+	}
+
+	if err := dal.SaveMedia(record); err != nil {
+		return fullPath, fmt.Errorf("保存媒体记录失败: %v", err)
+	}
+
+	d.Stats.Downloaded++
+	d.logf("  [media] %s (%d KB)", fullPath, n/1024)
+	return fullPath, nil
+}
+
+// readFileHead 读文件开头若干字节，用于按文件头推断真实类型。
+func readFileHead(p string) []byte {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	head := make([]byte, 32)
+	n, _ := f.Read(head)
+	return head[:n]
 }
 
 // ensureOwnerCopy 把 fc 主发的图片额外复制一份到独立文件夹。

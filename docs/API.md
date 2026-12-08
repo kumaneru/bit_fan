@@ -353,7 +353,7 @@ GET  /oauth/authorize?client_id=...&redirect_uri=bitfanuser%3A%2F%2Flogin
 
 | 字段 | 说明 |
 |---|---|
-| `type` | `ChatMessage`（文本）/ `ChatImage`（图片） |
+| `type` | `ChatMessage`（文本）/ `ChatImage`（图片）/ `ChatVideo`（视频） |
 | `owner_flag` | **true = 艺人本人发的** |
 | `own_flag` | true = 自己发的 |
 | `user.nickname` / `profile_image` | 发送者昵称 / 头像 |
@@ -406,6 +406,33 @@ GET  /oauth/authorize?client_id=...&redirect_uri=bitfanuser%3A%2F%2Flogin
 
 实测（<聊天室 2>，448 条去重）：`ChatMessage` 441 / `ChatImage` 7（去重后 6 张）。
 `owner_flag: true` 的图片 3 张，均为 4032×3024。
+
+视频消息（`ChatVideo`）——**媒体下载入口**：
+
+```json
+{
+  "id": <content_id>, "status": "active", "type": "ChatVideo",
+  "reaction": {...},
+  "created_at": "2026-01-13T16:55:55.000+09:00",
+  "video_url": "https://bitfan-id.s3.ap-northeast-1.amazonaws.com/store/xxx.mp4",
+  "video_thumbnail_url": "https://bitfan-id.s3.ap-northeast-1.amazonaws.com/store/xxx.jpg",
+  "video_width": 854, "video_height": 1518
+}
+```
+
+**关键点**：
+
+1. 字段名与图片**完全不同**：`video_url` / `video_thumbnail_url` / `video_width` /
+   `video_height`；`image_url` / `thumbnail_url` 在视频消息里是空串。
+2. `video_url` 是**不带预签名的公开直链**（无 `X-Amz-*` 参数），**不会过期**，
+   裸 `curl` 直接 200；`video_thumbnail_url` 同样如此。
+3. 实际 `Content-Type: application/mp4`（不是 `video/mp4`），扩展名以 `.mp4` 结尾。
+4. 视频体积较大（实测单条 0.2 ~ 5.4 MB），建议流式下载而非整体读入内存。
+5. 聊天室是否允许发视频看 `chatrooms[].postable_video`。
+
+> **注意**：早期若用「把结构体重新 `json.Marshal` 一遍」的方式生成 content 的原始
+> JSON 快照，`video_url` 这类结构体未覆盖的字段会被丢掉。必须直接保留接口返回的
+> 原始 JSON，否则库里会缺视频地址。
 
 ### 聊天相关其他接口
 

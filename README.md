@@ -163,7 +163,9 @@ bit_fan/                          ← media_dir 默认就是这里
       yyyyMMdd_HHmmss_<标题>.html  单场直播的评论与打赏
       yyyyMMdd_HHmmss_<标题>.m4a   录制文件（扩展名随实际编码而定）
     chat_images/                  聊天记录里的所有图片
+    chat_videos/                  聊天记录里的所有视频
     owner_images/                 fc 主本人发的图片（额外一份独立副本）
+    owner_videos/                 fc 主本人发的视频（额外一份独立副本）
 ```
 
 **記事页面**
@@ -239,7 +241,11 @@ bit_fan/                          ← media_dir 默认就是这里
   - 每次都检查全部站点与全部聊天室；本地还没有记录的聊天室会回溯到最旧一条，
     已有记录的只向前补新消息。
   - 游标必须是 `chat_contents[].id`；`max_index` = 游标之后、`since_index` = 游标之前。
-  - 每次同步结束会把 fc 主（`owner_flag=true`）的图片补齐到 `owner_images/`。
+  - 每次同步结束会把 fc 主（`owner_flag=true`）的图片补齐到 `owner_images/`、
+    视频补齐到 `owner_videos/`。
+  - 聊天视频走 `chat_contents[].video_url`（`type=ChatVideo`），是**不带预签名的
+    S3 公开直链**，不会像图片那样过期；预览页用 `<video controls>` 渲染，
+    本地没下到时直接回退远程地址。视频体积较大，走流式下载，不整体读进内存。
 
 ## 数据库
 

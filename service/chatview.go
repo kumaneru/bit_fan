@@ -216,6 +216,8 @@ func renderChat(ch dal.Chat, contents []dal.ChatContent, contentByID map[int64]d
 			}
 		}
 		switch {
+		case cc.VideoURL != "" || cc.Type == "ChatVideo":
+			b.WriteString(videoHTML(cc, roomDir, local))
 		case cc.ImageURL != "" || cc.Type == "ChatImage":
 			b.WriteString(mediaHTML(cc, roomDir, local))
 		case cc.Body != "":
@@ -252,9 +254,12 @@ func replyHTML(ref dal.ChatContent, chatByID map[int64]dal.Chat) string {
 	}
 	snippet := strings.TrimSpace(ref.Body)
 	if snippet == "" {
-		if ref.Type == "ChatImage" {
+		switch ref.Type {
+		case "ChatImage":
 			snippet = "[图片]"
-		} else {
+		case "ChatVideo":
+			snippet = "[视频]"
+		default:
 			snippet = "[" + ref.Type + "]"
 		}
 	}
@@ -278,6 +283,32 @@ func mediaHTML(cc dal.ChatContent, roomDir string, local map[int64]string) strin
 		return "<p class=\"text muted\">[图片]</p>\n"
 	}
 	return "<img class=\"media\" src=\"" + html.EscapeString(src) + "\" alt=\"聊天图片\" loading=\"lazy\">\n"
+}
+
+// videoHTML 渲染视频：优先本地已下载文件，其次远程直链。
+//
+// 视频的 video_url 是不带预签名的 S3 公开直链，不会像图片那样过期，
+// 所以即使本地没下到，远程地址通常也仍然可播。
+func videoHTML(cc dal.ChatContent, roomDir string, local map[int64]string) string {
+	src := ""
+	if p, ok := local[cc.ID]; ok {
+		if rel, err := filepath.Rel(roomDir, p); err == nil {
+			src = filepath.ToSlash(rel)
+		}
+	}
+	if src == "" {
+		src = cc.VideoURL
+	}
+	if src == "" {
+		return "<p class=\"text muted\">[视频]</p>\n"
+	}
+	var b strings.Builder
+	b.WriteString("<video class=\"media video\" controls preload=\"metadata\" playsinline")
+	if cc.VideoWidth > 0 && cc.VideoHeight > 0 {
+		b.WriteString(fmt.Sprintf(" width=\"%d\" height=\"%d\"", cc.VideoWidth, cc.VideoHeight))
+	}
+	b.WriteString(" src=\"" + html.EscapeString(src) + "\"></video>\n")
+	return b.String()
 }
 
 // reactionHTML 把 reaction_json 渲染成一排表情计数。
@@ -384,6 +415,7 @@ header.top{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:
 .bubble .text{margin:0;font-size:.92rem;white-space:pre-wrap;word-break:break-word}
 .bubble .text.muted{color:#8c959f}
 .bubble .media{display:block;max-height:160px;max-width:100%;border-radius:8px;cursor:zoom-in}
+.bubble .media.video{cursor:default;max-height:360px;background:#000}
 .bubble .media+.text,.bubble .text+.media{margin-top:6px}
 .reply{font-size:.8rem;color:#57606a;background:#f6f8fa;border-left:3px solid #d0d7de;border-radius:4px;padding:4px 8px;margin-bottom:6px}
 .reply .rn{font-weight:600}
@@ -481,8 +513,10 @@ const chatScript = `<div id="lightbox" hidden><img id="lightboxImg" alt=""></div
   q.addEventListener('input', runSearch);
 
   list.addEventListener('click', function (e) {
-    if (e.target.classList.contains('media')) {
-      document.getElementById('lightboxImg').src = e.target.src;
+    var t = e.target;
+    // 只对图片开灯箱；视频有自己的 controls，不能塞进 <img>。
+    if (t.tagName === 'IMG' && t.classList.contains('media')) {
+      document.getElementById('lightboxImg').src = t.src;
       document.getElementById('lightbox').hidden = false;
     }
   });

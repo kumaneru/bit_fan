@@ -3,12 +3,15 @@ package bitfan
 
 import (
 	"compress/gzip"
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -280,6 +283,81 @@ func (c *Client) DownloadBytes(rawURL string) ([]byte, string, error) {
 
 func sleepBackoff(attempt int) {
 	time.Sleep(time.Duration(attempt) * 800 * time.Millisecond)
+}
+
+// DownloadToFile 流式下载到 dst，返回写入字节数、content-type 与内容的 MD5（十六进制）。
+//
+// 视频等大文件走这里：DownloadBytes 会把整个响应读进内存，
+// 几十 MB 的视频既费内存也容易在中断时白下。
+func (c *Client) DownloadToFile(rawURL, dst string) (int64, string, string, error) {
+	var lastErr error
+	for attempt := 1; attempt <= c.Retry; attempt++ {
+		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+		if err != nil {
+			return 0, "", "", err
+		}
+		req.Header.Set("User-Agent", config.AppUserAgent)
+		req.Header.Set("Accept", "*/*")
+
+		resp, err := c.HTTP.Do(req)
+		if err != nil {
+			lastErr = err
+			sleepBackoff(attempt)
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+			resp.Body.Close()
+			lastErr = fmt.Errorf("下载返回 %s：%s", resp.Status, truncate(string(body), 200))
+			if resp.StatusCode == http.StatusForbidden {
+				// 预签名过期或被 WAF 拦，重试没有意义。
+				return 0, "", "", lastErr
+			}
+			sleepBackoff(attempt)
+			continue
+		}
+
+		var reader io.Reader = resp.Body
+		var gz *gzip.Reader
+		if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
+			gz, err = gzip.NewReader(resp.Body)
+			if err != nil {
+				resp.Body.Close()
+				return 0, "", "", err
+			}
+			reader = gz
+		}
+
+		f, err := os.Create(dst)
+		if err != nil {
+			resp.Body.Close()
+			if gz != nil {
+				gz.Close()
+			}
+			return 0, "", "", err
+		}
+		hasher := md5.New()
+		n, copyErr := io.Copy(io.MultiWriter(f, hasher), reader)
+		closeErr := f.Close()
+		resp.Body.Close()
+		if gz != nil {
+			gz.Close()
+		}
+		captureCookies(resp)
+		if copyErr != nil {
+			lastErr = copyErr
+			sleepBackoff(attempt)
+			continue
+		}
+		if closeErr != nil {
+			return 0, "", "", closeErr
+		}
+		return n, resp.Header.Get("Content-Type"), hex.EncodeToString(hasher.Sum(nil)), nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("下载失败")
+	}
+	return 0, "", "", lastErr
 }
 
 func truncate(s string, n int) string {

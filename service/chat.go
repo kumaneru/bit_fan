@@ -105,9 +105,19 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 		}
 	}
 
-	// 3) 向后回溯历史（首次同步，或显式要求全量）
-	if preMin == 0 {
+	// 3) 向后回溯历史（首次同步，或库里有缺视频地址的旧记录需要补齐）
+	fullHistory := preMin == 0
+	if !fullHistory && s.needVideoBackfill(room.ID) {
+		s.logf("    检测到历史视频记录缺少地址，全量回溯一次以补齐")
+		fullHistory = true
+	}
+	if fullHistory {
 		cursor := minID
+		if preMin > 0 {
+			// 回填场景：本地已有记录，缺地址的旧视频可能夹在 min~max 之间，
+			// 从 maxID 往后翻才能覆盖整个本地范围（从 minID 翻会漏掉中间段）。
+			cursor = maxID
+		}
 		if cursor == 0 && len(tailChats) > 0 {
 			cursor = contentMinID(tailChats)
 		}
@@ -142,6 +152,10 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 			if oldestChatID > 0 && res.MinChatID <= oldestChatID {
 				break
 			}
+		}
+		// 只有「因回填触发」的全量才写标记，首次同步不需要。
+		if preMin > 0 {
+			markVideoBackfilled(room.ID)
 		}
 	}
 
@@ -196,6 +210,8 @@ func (s *Syncer) persistChats(owner *dal.Owner, room *dal.ChatRoom, chats []bitf
 				Type: cc.Type, Status: cc.Status, Body: cc.Body, Language: cc.Language,
 				ImageURL: cc.ImageURL, ThumbnailURL: cc.ThumbnailURL,
 				ImageWidth: cc.ImageWidth, ImageHeight: cc.ImageHeight,
+				VideoURL: cc.VideoURL, VideoThumbnailURL: cc.VideoThumbnailURL,
+				VideoWidth: cc.VideoWidth, VideoHeight: cc.VideoHeight,
 				CreatedAt: cc.CreatedAt, CreatedUnix: ccUnix,
 				ReactionJSON: string(cc.Reaction), ReplyID: replyID(cc.Reply),
 				OwnerFlag: ch.OwnerFlag, RawJSON: string(cc.Raw),
@@ -229,32 +245,71 @@ func (s *Syncer) persistChats(owner *dal.Owner, room *dal.ChatRoom, chats []bitf
 		return res, err
 	}
 
-	// 下载图片
+	// 下载图片与视频
 	if s.Downloader != nil {
 		for _, ch := range chats {
 			for _, cc := range ch.ChatContents {
-				if cc.ImageURL == "" {
+				if cc.ImageURL == "" && cc.VideoURL == "" {
 					continue
 				}
 				t, err := utils.ParseTime(cc.CreatedAt)
 				if err != nil {
 					t = utils.ParseTimeOr(ch.CreatedAt, time.Now())
 				}
-				req := MediaRequest{
-					OwnerCode: owner.Code, OwnerDir: owner.DirName,
-					Source: "chat", SourceID: cc.ID, Kind: "image",
-					URL: cc.ImageURL, Time: t,
-					SubDir:       s.chatImagesSubDir(owner, room),
-					OwnerCopy:    ch.OwnerFlag,
-					OwnerCopyDir: config.Sync.OwnerImageDir,
+				if cc.ImageURL != "" {
+					req := MediaRequest{
+						OwnerCode: owner.Code, OwnerDir: owner.DirName,
+						Source: "chat", SourceID: cc.ID, Kind: "image",
+						URL: cc.ImageURL, Time: t,
+						SubDir:       s.chatImagesSubDir(owner, room),
+						OwnerCopy:    ch.OwnerFlag,
+						OwnerCopyDir: config.Sync.OwnerImageDir,
+					}
+					if _, err := s.Downloader.Save(req); err != nil {
+						s.logf("  [warn] 下载聊天图片失败 (content %d): %v", cc.ID, err)
+					}
 				}
-				if _, err := s.Downloader.Save(req); err != nil {
-					s.logf("  [warn] 下载聊天图片失败 (content %d): %v", cc.ID, err)
+				if cc.VideoURL != "" {
+					req := MediaRequest{
+						OwnerCode: owner.Code, OwnerDir: owner.DirName,
+						Source: "chat", SourceID: cc.ID, Kind: "movie",
+						URL: cc.VideoURL, Time: t,
+						SubDir:       config.Sync.ChatVideosDir,
+						OwnerCopy:    ch.OwnerFlag,
+						OwnerCopyDir: config.Sync.OwnerVideoDir,
+					}
+					if _, err := s.Downloader.Save(req); err != nil {
+						s.logf("  [warn] 下载聊天视频失败 (content %d): %v", cc.ID, err)
+					}
 				}
 			}
 		}
 	}
 	return res, nil
+}
+
+// needVideoBackfill 判断该房间是否需要为历史视频记录补齐 video_url。
+//
+// 早期版本的 raw_json 是用结构体重新序列化生成的，丢掉了 video_url 等字段，
+// 所以库里 type=ChatVideo 的旧记录可能没有地址（AutoMigrate 加的列默认是 NULL）。
+// 发现缺失就全量回溯一次补齐；补齐后写入标记，不会重复全量拉取。
+func (s *Syncer) needVideoBackfill(roomID int64) bool {
+	key := fmt.Sprintf("video_backfill:%d", roomID)
+	if v, ok, err := dal.GetState(key); err == nil && ok && v == "1" {
+		return false
+	}
+	var n int64
+	if err := dal.DB().Model(&dal.ChatContent{}).
+		Where("room_id = ? AND type = ? AND (video_url IS NULL OR video_url = '')", roomID, "ChatVideo").
+		Count(&n).Error; err != nil {
+		return false
+	}
+	return n > 0
+}
+
+// markVideoBackfilled 记录该房间已完成视频地址回填。
+func markVideoBackfilled(roomID int64) {
+	_ = dal.SetState(fmt.Sprintf("video_backfill:%d", roomID), "1")
 }
 
 func contentMinID(chats []bitfan.Chat) int64 {
@@ -295,19 +350,19 @@ func (s *Syncer) roomSubDir(room *dal.ChatRoom) string {
 	return filepath.ToSlash(filepath.Join("chatrooms", room.DirName))
 }
 
-// backfillOwnerImages 扫描本地记录，补齐 fc 主（owner_flag=true）图片的额外副本。
+// backfillOwnerImages 扫描本地记录，补齐 fc 主（owner_flag=true）图片与视频的额外副本。
 //
-// 增量同步不会重复遇到旧消息，所以单独做一次回填，保证 owner_images 始终完整。
+// 增量同步不会重复遇到旧消息，所以单独做一次回填，保证 owner_images / owner_videos 始终完整。
 func (s *Syncer) backfillOwnerImages(owner *dal.Owner, room *dal.ChatRoom) {
 	if s.Downloader == nil {
 		return
 	}
 	var contents []dal.ChatContent
 	if err := dal.DB().
-		Where("room_id = ? AND owner_flag = ? AND image_url <> ''", room.ID, true).
+		Where("room_id = ? AND owner_flag = ? AND (image_url <> '' OR video_url <> '')", room.ID, true).
 		Order("id asc").
 		Find(&contents).Error; err != nil {
-		s.logf("    [warn] 读取 fc 主图片记录失败: %v", err)
+		s.logf("    [warn] 读取 fc 主媒体记录失败: %v", err)
 		return
 	}
 	if len(contents) == 0 {
@@ -315,15 +370,30 @@ func (s *Syncer) backfillOwnerImages(owner *dal.Owner, room *dal.ChatRoom) {
 	}
 	subDir := s.chatImagesSubDir(owner, room)
 	for _, cc := range contents {
-		req := MediaRequest{
-			OwnerCode: owner.Code, OwnerDir: owner.DirName,
-			Source: "chat", SourceID: cc.ID, Kind: "image",
-			URL: cc.ImageURL, Time: utils.ParseTimeOr(cc.CreatedAt, time.Now()),
-			SubDir: subDir, OwnerCopy: true,
-			OwnerCopyDir: config.Sync.OwnerImageDir,
+		t := utils.ParseTimeOr(cc.CreatedAt, time.Now())
+		if cc.ImageURL != "" {
+			req := MediaRequest{
+				OwnerCode: owner.Code, OwnerDir: owner.DirName,
+				Source: "chat", SourceID: cc.ID, Kind: "image",
+				URL: cc.ImageURL, Time: t,
+				SubDir: subDir, OwnerCopy: true,
+				OwnerCopyDir: config.Sync.OwnerImageDir,
+			}
+			if _, err := s.Downloader.Save(req); err != nil {
+				s.logf("    [warn] 补齐 fc 主图片失败 (content %d): %v", cc.ID, err)
+			}
 		}
-		if _, err := s.Downloader.Save(req); err != nil {
-			s.logf("    [warn] 补齐 fc 主图片失败 (content %d): %v", cc.ID, err)
+		if cc.VideoURL != "" {
+			req := MediaRequest{
+				OwnerCode: owner.Code, OwnerDir: owner.DirName,
+				Source: "chat", SourceID: cc.ID, Kind: "movie",
+				URL: cc.VideoURL, Time: t,
+				SubDir: config.Sync.ChatVideosDir, OwnerCopy: true,
+				OwnerCopyDir: config.Sync.OwnerVideoDir,
+			}
+			if _, err := s.Downloader.Save(req); err != nil {
+				s.logf("    [warn] 补齐 fc 主视频失败 (content %d): %v", cc.ID, err)
+			}
 		}
 	}
 }

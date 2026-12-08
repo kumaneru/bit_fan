@@ -132,12 +132,17 @@ type ChatContent struct {
 	ThumbnailURL string `gorm:"column:thumbnail_url" json:"thumbnail_url"`
 	ImageWidth   int    `gorm:"column:image_width" json:"image_width"`
 	ImageHeight  int    `gorm:"column:image_height" json:"image_height"`
-	CreatedAt    string `gorm:"column:created_at" json:"created_at"`
-	CreatedUnix  int64  `gorm:"column:created_unix;index" json:"created_unix"`
-	ReactionJSON string `gorm:"column:reaction_json" json:"reaction_json"`
-	ReplyID      int64  `gorm:"column:reply_id" json:"reply_id"`
-	OwnerFlag    bool   `gorm:"column:owner_flag;index" json:"owner_flag"`
-	RawJSON      string `gorm:"column:raw_json" json:"raw_json"`
+	// 视频（type=ChatVideo）专用列。
+	VideoURL          string `gorm:"column:video_url" json:"video_url"`
+	VideoThumbnailURL string `gorm:"column:video_thumbnail_url" json:"video_thumbnail_url"`
+	VideoWidth        int    `gorm:"column:video_width" json:"video_width"`
+	VideoHeight       int    `gorm:"column:video_height" json:"video_height"`
+	CreatedAt         string `gorm:"column:created_at" json:"created_at"`
+	CreatedUnix       int64  `gorm:"column:created_unix;index" json:"created_unix"`
+	ReactionJSON      string `gorm:"column:reaction_json" json:"reaction_json"`
+	ReplyID           int64  `gorm:"column:reply_id" json:"reply_id"`
+	OwnerFlag         bool   `gorm:"column:owner_flag;index" json:"owner_flag"`
+	RawJSON           string `gorm:"column:raw_json" json:"raw_json"`
 }
 
 // TableName 指定表名。
