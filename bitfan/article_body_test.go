@@ -44,6 +44,38 @@ func TestExtractArticleBodyHTMLMissing(t *testing.T) {
 	}
 }
 
+func TestExtractArticleBodyVimeoIframe(t *testing.T) {
+	// 真实記事 298607：正文里是 Vimeo iframe，必须保留（其余 iframe 剥掉）。
+	page := `<div class="p-clubArticle__content">
+<p><iframe src="//player.vimeo.com/video/1115500288" width="100%" height="360"></iframe></p>
+<p><iframe src="https://evil.example/embed"></iframe></p>
+<p>正文文字</p>
+</div>`
+	got := extractArticleBodyHTML(page, "https://kurusurin-fc.bitfan.id/contents/298607")
+	if !strings.Contains(got, "player.vimeo.com/video/1115500288") {
+		t.Errorf("Vimeo iframe 应保留:\n%s", got)
+	}
+	if strings.Contains(got, "evil.example") {
+		t.Errorf("非 Vimeo iframe 应剥掉:\n%s", got)
+	}
+	if !strings.Contains(got, "正文文字") {
+		t.Errorf("正文文字丢失:\n%s", got)
+	}
+}
+
+func TestExtractVimeoIDs(t *testing.T) {
+	body := `<iframe src="//player.vimeo.com/video/1115500288"></iframe>
+<iframe src="https://player.vimeo.com/video/222"></iframe>
+<iframe src="//player.vimeo.com/video/1115500288"></iframe>`
+	got := ExtractVimeoIDs(body)
+	if len(got) != 2 || got[0] != "1115500288" || got[1] != "222" {
+		t.Errorf("Vimeo ID 提取/去重错误: %v", got)
+	}
+	if got := ExtractVimeoIDs("<p>无视频</p>"); len(got) != 0 {
+		t.Errorf("无 Vimeo 时应为空: %v", got)
+	}
+}
+
 func TestExtractArticleNavRefs(t *testing.T) {
 	// 取自真实記事页：prev = 更新的、next = 更早的，两者可跨 Tag。
 	page := `<div class="c-clubPaginationA">

@@ -120,7 +120,7 @@ func localMediaMap(media []dal.Media) map[string]string {
 		if !utils.FileExists(m.LocalPath) {
 			continue
 		}
-		// SubDir 形如 articles 或 articles/body_images，这里转成相对 articles/ 的路径。
+		// SubDir 形如 articles/cover_images 或 articles/body_images，这里转成相对 articles/ 的路径。
 		// 必须去掉斜杠：path.Join("/body_images", f) 会得到 "/body_images/f"，
 		// 离线 HTML 里变成从磁盘根目录找文件，图片必然加载不出来。
 		rel := strings.TrimPrefix(m.SubDir, "articles")
@@ -259,6 +259,7 @@ h1{font-size:1.5rem;line-height:1.4;margin:0 0 8px}
 .meta a{color:#0969da}
 figure{margin:16px 0}
 img{max-width:100%;height:auto;border-radius:6px}
+video{max-width:100%;height:auto;border-radius:6px;display:block;margin:12px 0}
 .body p{margin:0 0 1em;white-space:pre-wrap;word-break:break-word}
 .note{color:#57606a;background:#f6f8fa;border-left:3px solid #d0d7de;padding:8px 12px;border-radius:4px}
 .warn{color:#7d4e00;background:#fff8c5;border-left:4px solid #d4a72c;padding:10px 14px;border-radius:4px;margin:12px 0;font-weight:600}
@@ -353,11 +354,14 @@ func renderArticleNav(nav articleNav) string {
 	return "<nav class=\"artnav\">\n" + link(nav.Older, false) + link(nav.Newer, true) + "</nav>\n"
 }
 
+// reVimeoIframe 匹配正文里的 Vimeo 嵌入，导出时换成本地 mp4 播放标签。
+var reVimeoIframe = regexp.MustCompile(`(?is)<iframe\b[^>]*\bsrc\s*=\s*["'][^"']*player\.vimeo\.com/video/(\d+)[^"']*["'][^>]*>\s*</iframe\s*>`)
+
 // articleBodyHTML 优先用 body（HTML），否则把 sanitized_body 纯文本转成段落。
 func articleBodyHTML(a *dal.Article, local map[string]string) string {
 	if strings.TrimSpace(a.Body) != "" {
 		// 正文里的 <img> 指向本地已下载文件，下载不到的保留远程地址。
-		return reImgSrc.ReplaceAllStringFunc(a.Body, func(tag string) string {
+		out := reImgSrc.ReplaceAllStringFunc(a.Body, func(tag string) string {
 			m := reImgSrc.FindStringSubmatch(tag)
 			if len(m) < 2 {
 				return tag
@@ -367,6 +371,16 @@ func articleBodyHTML(a *dal.Article, local map[string]string) string {
 			}
 			return tag
 		})
+		// Vimeo iframe：本地有下载好的 mp4 就换成 <video>，否则保留原 iframe 在线播放。
+		out = reVimeoIframe.ReplaceAllStringFunc(out, func(tag string) string {
+			m := reVimeoIframe.FindStringSubmatch(tag)
+			videoKey := fmt.Sprintf(vimeoURLTmpl, m[1])
+			if rel, ok := local[utils.URLKey(videoKey)]; ok {
+				return `<video controls playsinline preload="metadata" src="` + html.EscapeString(rel) + `"></video>`
+			}
+			return tag
+		})
+		return out
 	}
 	text := strings.TrimSpace(a.SanitizedBody)
 	if text == "" {

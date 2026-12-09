@@ -155,7 +155,9 @@ bit_fan/                          ← media_dir 默认就是这里
     articles/
       index.html                  記事总目录（按时间倒序，带编号）
       <编号>_yyyyMMdd_HHmmss_<标题>.html   每篇記事一份，配图用本地相对路径，页尾带原网页真实的上/下篇导航
+      cover_images/               記事封面图
       body_images/                正文里的图片（从記事网页正文提取，首次同步自动补抓）
+      body_videos/                正文里嵌的 Vimeo 视频（yt-dlp 下载为 mp4，离线页用 <video> 播放）
     chatrooms/
       index.html                  该 fc 的聊天室列表
       <聊天室名>/index.html        聊天预览网页
@@ -239,12 +241,18 @@ bit_fan/                          ← media_dir 默认就是这里
 - **記事**：`/owners/{owner_code}/contents?limit=100`（实测一次可取全）；
   App 接口的 `body` 为空、`sanitized_body` 是剥掉图片的纯文本，正文图只存在于站点网页。
   因此对已授权且尚未抓过的記事，会额外取一次网页，同时拿到 `p-clubArticle__content`
-  正文 HTML（含 `<img>`）和底部翻页指向；正文图下载到 `body_images/` 并把 `<img src>`
-  改成本地相对路径。已抓过正文与导航的記事不会重复取网页；未授权（付费）記事只记录元数据。
+  正文 HTML（含 `<img>` 与 Vimeo `<iframe>`）和底部翻页指向；正文图下载到 `body_images/`
+  并把 `<img src>` 改成本地相对路径。正文里若嵌了 Vimeo 视频（`<iframe src="//player.vimeo.com/video/<id>">`），
+  会用 yt-dlp 下载为 mp4 放到 `body_videos/`，导出时把 iframe 换成本地 `<video>` 离线播放；
+  yt-dlp 用 `https://www.bitfan.id/` 作 Referer（视频有 bitfan 域名限制），代理沿用项目设置。
+  已抓过正文与导航的記事不会重复取网页；未授权（付费）記事只记录元数据。
   每篇离线页页尾的「上一篇 / 下一篇」严格照原网页 `c-clubPaginationA` 的真实指向：
-  网站按一条时间线翻页、**不按分类分组**（拼写错误的 Infomation 与 Information 也混排），
+  **每个分类各有一条时间线**（`Infomation` 与 `Information` 属同一分类的两种拼写），
   指向存进 DB（`nav_prev_via` / `nav_next_via`），缩略图复用邻居已下载的封面，
   链接指向本地 HTML，完全离线可用。老数据没抓过导航时降级为同分类相邻导航。
+  当时是分类里最新的那篇（网页上没有「New articles」）会打 `nav_head` 标记，
+  同步时一旦发现新記事，就回抓这些标记的記事确认导航是否需要更新，
+  避免导出页的翻页永远停在旧状态。
 - **聊天**：
   - 每次都检查全部站点与全部聊天室；本地还没有记录的聊天室会回溯到最旧一条，
     已有记录的只向前补新消息。
@@ -269,8 +277,10 @@ go build -o bit_fan.exe .
 ```
 
 依赖：`gorm.io/gorm`、`github.com/glebarez/sqlite`（无 CGO）、`gopkg.in/yaml.v3`。
-录制功能**不引入任何新依赖**——WebSocket 与 CDP 客户端都用标准库手写，
-所以仍然是单文件 EXE；**不需要 `ffmpeg` / `yt-dlp`**（原先为视频型直播准备的路径已移除）。
+录制功能**不引入任何新依赖**——WebSocket 与 CDP 客户端都用标准库手写，所以仍然是单文件 EXE；
+**直播录制不需要 `ffmpeg` / `yt-dlp`**（为视频型直播准备的路径已移除）。
+唯一例外：**記事正文里的 Vimeo 视频**需要本机装有 `yt-dlp`（或 `python -m yt_dlp`）与 `ffmpeg`
+来下载并合并 HLS/DASH 流；没有这两样时视频下载会跳过（正文与图片不受影响，离线页保留在线 iframe）。
 
 **分发时只发 `bit_fan.exe` 即可**（单文件约 17 MB，HTML 模板都在代码里），
 对方放到一个可写文件夹里首次运行会自动生成 `config.yaml`、`session.json`、`bit_fan.db`。

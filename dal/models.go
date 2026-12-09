@@ -45,25 +45,28 @@ func (MemberCourse) TableName() string { return "member_courses" }
 
 // Article 是一篇記事。
 type Article struct {
-	ID                  int64  `gorm:"primaryKey;column:id" json:"id"`
-	OwnerCode           string `gorm:"column:owner_code;index" json:"owner_code"`
-	ViaID               string `gorm:"column:via_id;index" json:"via_id"`
-	Via                 string `gorm:"column:via" json:"via"`
-	Tag                 string `gorm:"column:tag" json:"tag"`
-	Title               string `gorm:"column:title" json:"title"`
-	Body                string `gorm:"column:body" json:"body"`
-	SanitizedBody       string `gorm:"column:sanitized_body" json:"sanitized_body"`
-	ImageURL            string `gorm:"column:image_url" json:"image_url"`
-	PublishedAt         string `gorm:"column:published_at" json:"published_at"`
-	PublishedUnix       int64  `gorm:"column:published_unix;index" json:"published_unix"`
-	PermanentURL        string `gorm:"column:permanent_url" json:"permanent_url"`
+	ID            int64  `gorm:"primaryKey;column:id" json:"id"`
+	OwnerCode     string `gorm:"column:owner_code;index" json:"owner_code"`
+	ViaID         string `gorm:"column:via_id;index" json:"via_id"`
+	Via           string `gorm:"column:via" json:"via"`
+	Tag           string `gorm:"column:tag" json:"tag"`
+	Title         string `gorm:"column:title" json:"title"`
+	Body          string `gorm:"column:body" json:"body"`
+	SanitizedBody string `gorm:"column:sanitized_body" json:"sanitized_body"`
+	ImageURL      string `gorm:"column:image_url" json:"image_url"`
+	PublishedAt   string `gorm:"column:published_at" json:"published_at"`
+	PublishedUnix int64  `gorm:"column:published_unix;index" json:"published_unix"`
+	PermanentURL  string `gorm:"column:permanent_url" json:"permanent_url"`
 	// NavPrevVia / NavNextVia 是原网页底部翻页链接指向的記事 via_id
 	// （prev=New articles 更新的、next=Old posts 更早的）。网站不按 Tag 分组，
 	// 必须照网页真实指向翻页，故抓正文时一并记录。
-	NavPrevVia          string `gorm:"column:nav_prev_via" json:"nav_prev_via"`
-	NavNextVia          string `gorm:"column:nav_next_via" json:"nav_next_via"`
+	NavPrevVia string `gorm:"column:nav_prev_via" json:"nav_prev_via"`
+	NavNextVia string `gorm:"column:nav_next_via" json:"nav_next_via"`
 	// NavFetched 标记是否已经抓过网页导航，避免对确实没有翻页链接的文章反复重抓。
 	NavFetched bool `gorm:"column:nav_fetched" json:"nav_fetched"`
+	// NavHead 标记抓导航时这一篇没有「New articles」指向，即当时在自己分类里是最新的。
+	// 之后一旦出现新記事，这篇的 prev 指向会变，导出前需要回查一次网页更新导航。
+	NavHead             bool   `gorm:"column:nav_head" json:"nav_head"`
 	DisclosureScopeCode string `gorm:"column:disclosure_scope_code" json:"disclosure_scope_code"`
 	Authorized          bool   `gorm:"column:authorized" json:"authorized"`
 	ImageDownloadable   bool   `gorm:"column:image_downloadable" json:"image_downloadable"`
@@ -279,6 +282,7 @@ type LocalArticle struct {
 	NavPrevVia    string
 	NavNextVia    string
 	NavFetched    bool
+	NavHead       bool
 }
 
 // AllModels 返回需要迁移的全部表。

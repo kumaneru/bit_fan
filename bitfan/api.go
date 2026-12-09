@@ -234,6 +234,8 @@ type Article struct {
 	NavPrevVia string `json:"-"`
 	NavNextVia string `json:"-"`
 	NavFetched bool   `json:"-"`
+	// NavHead 表示这一篇当时没有 New articles 指向（分类里最新），出现新記事时要回查。
+	NavHead bool `json:"-"`
 }
 
 // ArticleMeta 是記事列表的游标信息。

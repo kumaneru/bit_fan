@@ -131,7 +131,7 @@ func (d *Downloader) download(req MediaRequest, urlKey, subDir, fileName string)
 		return d.downloadStream(req, urlKey, subDir, fileName)
 	}
 	body, contentType, err := d.Client.DownloadBytes(req.URL)
-	if err != nil && req.Source == "article" && subDir == "articles" {
+	if err != nil && req.Source == "article" && subDir == "articles/cover_images" {
 		body, contentType, err = d.Client.RetryArticleCover(req.SourceID, req.articlePage, req.URL, err)
 	}
 	if err != nil {
@@ -195,18 +195,7 @@ func (d *Downloader) download(req MediaRequest, urlKey, subDir, fileName string)
 		return fullPath, fmt.Errorf("保存媒体记录失败: %v", err)
 	}
 
-	// 内容重复提示（不同 URL 但同一文件）。
-	if dup, err := dal.MediaByMD5(md5sum); err == nil {
-		for _, m := range dup {
-			if m.URLKey != urlKey && m.LocalPath != "" {
-				d.logf("  [note] 内容与已有文件重复: %s", m.LocalPath)
-				break
-			}
-		}
-	}
-
 	d.Stats.Downloaded++
-	d.logf("  [media] %s (%d KB)", fullPath, len(body)/1024)
 	return fullPath, nil
 }
 
@@ -273,7 +262,6 @@ func (d *Downloader) downloadStream(req MediaRequest, urlKey, subDir, fileName s
 	}
 
 	d.Stats.Downloaded++
-	d.logf("  [media] %s (%d KB)", fullPath, n/1024)
 	return fullPath, nil
 }
 

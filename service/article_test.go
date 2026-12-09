@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -33,6 +34,26 @@ func TestLocalMediaMapBodyImagesRelative(t *testing.T) {
 	}
 	if len(got) != 2 {
 		t.Errorf("应有两条映射, got %d", len(got))
+	}
+}
+
+func TestArticleBodyHTMLVimeo(t *testing.T) {
+	a := &dal.Article{Body: `<p>正文</p><p><iframe src="//player.vimeo.com/video/1115500288" width="100%"></iframe></p>`}
+	// 有本地 mp4：iframe 换成 <video>，引用相对路径。
+	local := map[string]string{
+		fmt.Sprintf(vimeoURLTmpl, "1115500288"): "body_videos/20250801_120000_vimeo_1115500288.mp4",
+	}
+	got := articleBodyHTML(a, local)
+	if !strings.Contains(got, `<video`) || !strings.Contains(got, "body_videos/20250801_120000_vimeo_1115500288.mp4") {
+		t.Errorf("应换成本地 video: %s", got)
+	}
+	if strings.Contains(got, "<iframe") {
+		t.Errorf("有本地 mp4 时不应保留 iframe: %s", got)
+	}
+	// 没有本地 mp4：保留原 iframe 在线播放。
+	got = articleBodyHTML(a, map[string]string{})
+	if !strings.Contains(got, "player.vimeo.com/video/1115500288") {
+		t.Errorf("无本地 mp4 应保留 iframe: %s", got)
 	}
 }
 
@@ -98,27 +119,77 @@ func TestBuildArticleNavsMissingTarget(t *testing.T) {
 }
 
 func TestCarryNavFromLocal(t *testing.T) {
-	// 本轮没抓网页（fetched=false）时，必须沿用本地已抓过的导航，
+	// 本轮没抓网页（fetched=false）时，必须沿用本地已抓过的导航（含 head 标记），
 	// 否则 upsert 会把 nav_fetched 冲回 0，导致每轮重抓全部网页。
-	loc := dal.LocalArticle{NavPrevVia: "20", NavNextVia: "10", NavFetched: true}
-	p, n, f := carryNavFromLocal("", "", false, loc)
-	if p != "20" || n != "10" || !f {
-		t.Errorf("未抓网页时应回填本地导航: %+v", [3]any{p, n, f})
+	loc := dal.LocalArticle{NavPrevVia: "20", NavNextVia: "10", NavFetched: true, NavHead: false}
+	p, n, f, h := carryNavFromLocal("", "", false, false, loc)
+	if p != "20" || n != "10" || !f || h {
+		t.Errorf("未抓网页时应回填本地导航: %+v", [4]any{p, n, f, h})
+	}
+	// head 标记同样要回填，否则"没有 New articles"的记号会丢。
+	locHead := dal.LocalArticle{NavNextVia: "10", NavFetched: true, NavHead: true}
+	if _, _, f2, h2 := carryNavFromLocal("", "", false, false, locHead); !f2 || !h2 {
+		t.Errorf("未抓网页时应回填 head 标记: fetched=%v head=%v", f2, h2)
 	}
 	// 本轮抓到了新导航（fetched=true）时以新值为准。
-	p, n, f = carryNavFromLocal("30", "40", true, loc)
-	if p != "30" || n != "40" || !f {
-		t.Errorf("本轮抓到导航时应以新值为准: %+v", [3]any{p, n, f})
+	p, n, f, h = carryNavFromLocal("30", "40", true, false, loc)
+	if p != "30" || n != "40" || !f || h {
+		t.Errorf("本轮抓到导航时应以新值为准: %+v", [4]any{p, n, f, h})
 	}
 	// 本地也没抓过：保持空，下次同步会再试。
-	p, n, f = carryNavFromLocal("", "", false, dal.LocalArticle{})
-	if p != "" || n != "" || f {
-		t.Errorf("本地未抓过时应保持空: %+v", [3]any{p, n, f})
+	p, n, f, h = carryNavFromLocal("", "", false, false, dal.LocalArticle{})
+	if p != "" || n != "" || f || h {
+		t.Errorf("本地未抓过时应保持空: %+v", [4]any{p, n, f, h})
 	}
 	// 本地标记没抓、本轮抓到侧为空但 fetched=true：仍以本轮为准（首/末篇单侧）。
-	p, n, f = carryNavFromLocal("", "99", true, loc)
-	if p != "" || n != "99" || !f {
-		t.Errorf("单侧导航应保持本轮值: %+v", [3]any{p, n, f})
+	p, n, f, h = carryNavFromLocal("", "99", true, false, loc)
+	if p != "" || n != "99" || !f || h {
+		t.Errorf("单侧导航应保持本轮值: %+v", [4]any{p, n, f, h})
+	}
+}
+
+func TestNeedNavRefetch(t *testing.T) {
+	fetched := dal.LocalArticle{NavFetched: true, NavPrevVia: "20", NavHead: false}
+	head := dal.LocalArticle{NavFetched: true, NavHead: true}
+	noNav := dal.LocalArticle{}
+	cases := []struct {
+		name   string
+		ok     bool
+		loc    dal.LocalArticle
+		hasNew bool
+		want   bool
+	}{
+		{"本地没有", false, dal.LocalArticle{}, false, true},
+		{"从没抓过导航", true, noNav, false, true},
+		{"抓过且非最新，无新記事", true, fetched, false, false},
+		{"抓过且非最新，有新記事", true, fetched, true, false},
+		{"抓过且是分类最新，无新記事", true, head, false, false},
+		{"抓过且是分类最新，出现新記事", true, head, true, true},
+	}
+	for _, c := range cases {
+		if got := needNavRefetch(c.ok, c.loc, c.hasNew); got != c.want {
+			t.Errorf("%s: needNavRefetch=%v want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestCarryBodyFromLocal(t *testing.T) {
+	// API 的 body 恒空，本轮没抓网页时必须沿用本地正文 HTML，
+	// 否则 upsert 清空正文，正文图下载循环（依赖 <img src>）直接失效。
+	loc := dal.LocalArticle{Body: `<div class="p-clubArticle__content"><img src="x.jpg"></div>`, SanitizedBody: "纯文本"}
+	body, sanitized := carryBodyFromLocal("", "", loc)
+	if body != loc.Body || sanitized != loc.SanitizedBody {
+		t.Errorf("API 空正文应回填本地: body=%q sanitized=%q", body, sanitized)
+	}
+	// 本轮抓到了新正文时以新值为准。
+	body, _ = carryBodyFromLocal("<p>新正文</p>", "新", loc)
+	if body != "<p>新正文</p>" {
+		t.Errorf("本轮抓到正文应以新值为准: %q", body)
+	}
+	// 本地也没抓过：保持空。
+	body, sanitized = carryBodyFromLocal("", "", dal.LocalArticle{})
+	if body != "" || sanitized != "" {
+		t.Errorf("本地无正文时应保持空: %q %q", body, sanitized)
 	}
 }
 

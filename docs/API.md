@@ -586,14 +586,33 @@ GET  /oauth/authorize?client_id=...&redirect_uri=bitfanuser%3A%2F%2Flogin
 > 把容器内 HTML 存进 `articles.body`，再由既有 `<img>` 解析下载到
 > `articles/body_images/`，导出离线页时替换成本地相对路径。
 >
+> **正文里的 Vimeo 视频**：2026-12-09 实测記事 298607 的正文是
+> `<iframe src="//player.vimeo.com/video/1115500288">`（5 秒短片，owner=Bitfan）。
+> 该视频**没有 progressive mp4 直链**，配置接口 `player.vimeo.com/video/<id>/config`
+> 的 `request.files` 只有 DASH/HLS 分离流，需 yt-dlp 拉流并用 ffmpeg 合并。
+> 视频有 bitfan 域名限制：下载须给 yt-dlp 传 Referer，实测 `https://www.bitfan.id/`
+> 即可（无需单篇記事 URL）。bit_fan 用 `--add-header Referer:https://www.bitfan.id/`
+> \+ `--proxy <项目代理>` + `bestvideo+bestaudio --merge-output-format mp4`，
+> 产物存 `articles/body_videos/yyyyMMdd_HHmmss_vimeo_<id>.mp4`，导出时把 iframe
+> 换成 `<video src="body_videos/...">` 离线播放；本机无 yt-dlp/ffmpeg 时跳过下载、
+> 离线页保留原 iframe 在线播放。
+>
 > **上/下篇导航**：原文网页底部的 `c-clubPaginationA`（New articles / Old posts）
-> 不是接口字段。2026-12-09 实测全部 89 篇：它按**一条时间线**翻页，**不按 Tag 分组**；
-> 拼写错误的 `Infomation`（4 篇）与正确拼写 `Information` 混排，其中一篇的两侧全是
-> `Information`。因此 bit_fan 抓网页时一并记录两个 `<a class="c-clubPaginationA__prev/next"
-> href="/contents/{via_id}">` 的指向，存进 `articles.nav_prev_via` / `nav_next_via`
-> （另用 `nav_fetched` 标记是否已抓过，避免对确实无导航的首尾篇反复重抓）。
+> 不是接口字段。2026-12-09 用全量 89 篇核对：**每个分类各有一条时间线**——
+> 166 条指向全部指向同 Tag 的記事，跨 Tag 的 6 条也只发生在 `Infomation` 与
+> `Information` 之间（同一分类的两种拼写）。因此 bit_fan 抓网页时一并记录两个
+> `<a class="c-clubPaginationA__prev/next" href="/contents/{via_id}">` 的指向，
+> 存进 `articles.nav_prev_via` / `nav_next_via`（`nav_fetched` 标记是否已抓过，
+> 避免对确实无导航的首尾篇反复重抓）。
 > 导出时按 via_id 关联到本地文章，缩略图复用邻居已下载的封面，链接指向本地 HTML；
 > 目标 via_id 不在本地时该侧留空。老数据（`nav_fetched=0`）降级为同 Tag 相邻导航。
+>
+> **nav_head 标记与回查**：网页上没有 `New articles` 指向的記事，说明它当时是
+> **自己分类里最新的一篇**（只有 `Old posts`）。这类記事的 prev 指向会随着新記事发布
+> 而改变，所以抓导航时置 `articles.nav_head=1`；同步时若发现本轮有本地没有的新記事，
+> 就把所有 `nav_head=1` 的記事回抓一次网页、更新导航（实测同时段最多 3 篇，
+> 回查开销可忽略）。回查后若该篇已经不是最新，`nav_head` 自动落回 0。
+> 现有库可一次性回填：`UPDATE articles SET nav_head=1 WHERE nav_fetched=1 AND nav_prev_via=''`。
 
 关联接口（点开記事时 App 会一起调）：
 

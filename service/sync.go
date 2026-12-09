@@ -400,6 +400,16 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 		before = map[int64]dal.LocalArticle{}
 	}
 
+	// 本轮是否出现了本地没有的記事。出现了就可能改变"当时最新"那几篇的
+	// New articles 指向，需要回查它们的网页导航（见 needNavRefetch）。
+	hasNew := false
+	for _, a := range resp.Contents {
+		if _, ok := before[a.ID]; !ok {
+			hasNew = true
+			break
+		}
+	}
+
 	// App API 的 body 恒为空、sanitized_body 是剥掉图片的纯文本；
 	// 正文 HTML（含 <img>）和真实翻页指向只在站点网页里。对已授权的記事：
 	// 正文还没抓过、或导航还没抓过时，请求一次网页同时补齐两者。
@@ -409,6 +419,7 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 		// 避免长时间无输出看起来像卡死；只在确实要抓网页时才刷新计数。
 		webTotal := len(resp.Contents)
 		webDone := 0
+		rechecked := 0
 		for i := range resp.Contents {
 			a := &resp.Contents[i]
 			if !a.Authorized || a.PermanentURL == "" {
@@ -416,11 +427,14 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 			}
 			loc, ok := before[a.ID]
 			needBody := strings.TrimSpace(a.Body) == "" && (!ok || strings.TrimSpace(loc.Body) == "")
-			needNav := !ok || !loc.NavFetched
+			needNav := needNavRefetch(ok, loc, hasNew)
 			if !needBody && !needNav {
 				continue
 			}
 			webDone++
+			if ok && loc.NavHead {
+				rechecked++
+			}
 			s.progressf("\r  記事正文/导航 %d/%d  %s", webDone, webTotal, shortTitle(a.Title))
 			bodyHTML, nav, berr := s.Client.ArticlePage(a.PermanentURL)
 			if berr != nil {
@@ -441,16 +455,23 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 			} else if ok {
 				a.NavNextVia = loc.NavNextVia
 			}
+			// 网页上没有 New articles 指向 = 它当时是分类里最新的一篇。
+			// 打上标记，等出现新記事时回查，避免导出页的翻页一直停在旧状态。
+			a.NavHead = nav.PrevVia == ""
 			a.NavFetched = true
 		}
 		if webDone > 0 {
 			// 进度行用 \r 不换行，这里补一个完成行并换行，避免和后续日志粘在一起。
 			s.progressf("\r  記事正文/导航 %d/%d  完成                    \n", webDone, webTotal)
 		}
+		if rechecked > 0 {
+			s.logf("  出现新記事，回查了 %d 篇最新記事的翻页导航", rechecked)
+		}
 	}
 
 	rows := make([]dal.Article, 0, len(resp.Contents))
-	for _, a := range resp.Contents {
+	for i := range resp.Contents {
+		a := &resp.Contents[i]
 		pubUnix := int64(0)
 		if t, err := utils.ParseTime(a.PublishedAt); err == nil {
 			pubUnix = t.Unix()
@@ -458,13 +479,18 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 		// API 对象不带导航字段，本轮没抓网页时 a.NavFetched 恒为 false。
 		// 必须从本地旧值回填，否则 SaveArticles 的 upsert 会把 nav_fetched
 		// 覆盖回 0，导致每次同步都误以为没抓过、重新抓一遍全部网页。
-		navPrev, navNext, navFetched := carryNavFromLocal(a.NavPrevVia, a.NavNextVia, a.NavFetched, before[a.ID])
+		navPrev, navNext, navFetched, navHead := carryNavFromLocal(a.NavPrevVia, a.NavNextVia, a.NavFetched, a.NavHead, before[a.ID])
+		// App API 的 body 恒为空。本轮没抓网页时必须沿用本地已抓到的正文 HTML，
+		// 否则 upsert 会把它清空，正文图下载（依赖 a.Body）也随之失效。
+		body, sanitizedBody := carryBodyFromLocal(a.Body, a.SanitizedBody, before[a.ID])
+		// 写回 API 对象，下面的正文图下载循环才能解析到 <img src>。
+		a.Body, a.SanitizedBody = body, sanitizedBody
 		rows = append(rows, dal.Article{
 			ID: a.ID, OwnerCode: owner.Code, ViaID: a.ViaID, Via: a.Via, Tag: a.Tag,
-			Title: a.Title, Body: a.Body, SanitizedBody: a.SanitizedBody,
+			Title: a.Title, Body: body, SanitizedBody: sanitizedBody,
 			ImageURL: a.ImageURL, PublishedAt: a.PublishedAt, PublishedUnix: pubUnix,
 			PermanentURL: a.PermanentURL, NavPrevVia: navPrev, NavNextVia: navNext,
-			NavFetched: navFetched, DisclosureScopeCode: a.DisclosureScopeCode,
+			NavFetched: navFetched, NavHead: navHead, DisclosureScopeCode: a.DisclosureScopeCode,
 			Authorized: a.Authorized, ImageDownloadable: a.ImageDownloadable,
 			LikeCount: firstNonZero(a.LikeCount, a.ContentLikeCount), CommentCount: a.CommentCount,
 			RestrictCourseName: a.RestrictCourseName,
@@ -516,7 +542,7 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 			if _, err := s.Downloader.Save(MediaRequest{
 				OwnerCode: owner.Code, OwnerDir: owner.DirName,
 				Source: "article", SourceID: a.ID, Kind: "image",
-				URL: a.ImageURL, articlePage: a.PermanentURL, Time: t, SubDir: "articles",
+				URL: a.ImageURL, articlePage: a.PermanentURL, Time: t, SubDir: "articles/cover_images",
 			}); err != nil {
 				s.logf("  [warn] 下载記事封面失败 (%d): %v%s", a.ID, err, mediaPageLine(pageURL))
 			}
@@ -537,6 +563,10 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 					s.logf("  [warn] 下载记事正文图片失败 (%d): %v%s", a.ID, err, mediaPageLine(pageURL))
 				}
 			}
+			// 正文里嵌的 Vimeo 视频（yt-dlp + bitfan Referer），已下载会跳过。
+			s.Downloader.DownloadArticleVideos(owner.DirName, &dal.Article{
+				ID: a.ID, OwnerCode: owner.Code, Body: a.Body, PublishedAt: a.PublishedAt,
+			})
 		}
 	}
 	// 清掉可能残留的进度行（列表检查 / 配图），再打汇总。
@@ -570,6 +600,7 @@ func keepAuthorizedContent(rows []dal.Article, before map[int64]dal.LocalArticle
 			rows[i].NavPrevVia = loc.NavPrevVia
 			rows[i].NavNextVia = loc.NavNextVia
 			rows[i].NavFetched = loc.NavFetched
+			rows[i].NavHead = loc.NavHead
 		}
 		kept++
 	}
@@ -585,15 +616,39 @@ func firstNonZero(values ...int64) int64 {
 	return 0
 }
 
-// carryNavFromLocal 在本轮没抓网页时从本地旧值回填导航三字段。
-// 返回 (prev, next, fetched)。API 对象不带这些字段，若不回填，
+// needNavRefetch 判断本轮是否需要为这篇抓一次网页取导航。
+//   - 本地没有记录、或从没抓过导航 → 必抓；
+//   - 本轮出现了新記事，而这篇抓导航时没有「New articles」指向（当时是分类里最新的）
+//     → 它的更新方向可能要多出一篇，回查一次确认。
+func needNavRefetch(ok bool, loc dal.LocalArticle, hasNew bool) bool {
+	if !ok || !loc.NavFetched {
+		return true
+	}
+	return hasNew && loc.NavHead
+}
+
+// carryNavFromLocal 在本轮没抓网页时从本地旧值回填导航字段。
+// 返回 (prev, next, fetched, head)。API 对象不带这些字段，若不回填，
 // SaveArticles 的 upsert 会把 nav_fetched 从 1 覆盖回 0，
 // 导致每次同步都重新抓一遍全部网页（实测 89 篇 → 每轮 1~2 分钟）。
-func carryNavFromLocal(prev, next string, fetched bool, loc dal.LocalArticle) (string, string, bool) {
+func carryNavFromLocal(prev, next string, fetched, head bool, loc dal.LocalArticle) (string, string, bool, bool) {
 	if !fetched && loc.NavFetched {
-		return loc.NavPrevVia, loc.NavNextVia, true
+		return loc.NavPrevVia, loc.NavNextVia, true, loc.NavHead
 	}
-	return prev, next, fetched
+	return prev, next, fetched, head
+}
+
+// carryBodyFromLocal 在本轮 API 没返回正文时从本地旧值回填正文 HTML 与纯文本。
+// App API 的 body 恒为空、sanitized_body 不含图片；不回填会让 upsert 把已抓到的
+// 正文 HTML 清空，正文图下载循环（依赖 a.Body）也随之失效，离线页只剩封面。
+func carryBodyFromLocal(body, sanitized string, loc dal.LocalArticle) (string, string) {
+	if strings.TrimSpace(body) == "" && strings.TrimSpace(loc.Body) != "" {
+		body = loc.Body
+	}
+	if strings.TrimSpace(sanitized) == "" && strings.TrimSpace(loc.SanitizedBody) != "" {
+		sanitized = loc.SanitizedBody
+	}
+	return body, sanitized
 }
 
 // shortTitle 截断标题供进度行显示，避免超长标题刷屏。

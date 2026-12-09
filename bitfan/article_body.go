@@ -28,13 +28,31 @@ import (
 var (
 	reArticleContentOpen = regexp.MustCompile(`(?i)<div[^>]*\bclass=["'][^"']*\bp-clubArticle__content\b[^"']*["'][^>]*>`)
 	reArticleDiv         = regexp.MustCompile(`(?i)<div\b|</div>`)
-	reArticleTagBlock    = regexp.MustCompile(`(?is)<(?:script|style|iframe|noscript)\b[^>]*>.*?</(?:script|style|iframe|noscript)\s*>|<(?:script|style|iframe|noscript)\b[^>]*/>`)
+	reArticleTagBlock    = regexp.MustCompile(`(?is)<(?:script|style|noscript)\b[^>]*>.*?</(?:script|style|noscript)\s*>|<(?:script|style|noscript)\b[^>]*/>`)
+	reIframeBlock        = regexp.MustCompile(`(?is)<iframe\b[^>]*>.*?</iframe\s*>|<iframe\b[^>]*/?>`)
+	reVimeoIframe        = regexp.MustCompile(`(?i)player\.vimeo\.com/video/\d+`)
+	reVimeoID            = regexp.MustCompile(`(?i)player\.vimeo\.com/video/(\d+)`)
 	reEventHandler       = regexp.MustCompile(`(?i)\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)`)
 	reBodyImgSrc         = regexp.MustCompile(`(?i)(<img\b[^>]*\bsrc\s*=\s*)(["'])([^"']*)(["'])`)
 	reNavAnchor          = regexp.MustCompile(`(?is)<a\b[^>]*\bc-clubPaginationA__(prev|next)\b[^>]*>`)
 	reNavHref            = regexp.MustCompile(`(?i)\bhref\s*=\s*["']([^"']+)["']`)
 	reNavVia             = regexp.MustCompile(`(?:^|/)contents/(\d+)`)
 )
+
+// ExtractVimeoIDs 从正文 HTML 里提取所有嵌入的 Vimeo 视频 ID（去重、保持出现顺序）。
+// bitfan 的記事正文用 <iframe src="//player.vimeo.com/video/<id>"> 嵌视频。
+func ExtractVimeoIDs(body string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range reVimeoID.FindAllStringSubmatch(body, -1) {
+		if len(m) < 2 || seen[m[1]] {
+			continue
+		}
+		seen[m[1]] = true
+		out = append(out, m[1])
+	}
+	return out
+}
 
 // ArticleNavRef 是記事网页底部「上一篇 / 下一篇」的真实指向（via_id）。
 type ArticleNavRef struct {
@@ -120,8 +138,15 @@ func extractArticleBodyHTML(page, pageURL string) string {
 		return ""
 	}
 
-	// 去掉脚本 / 样式 / 内嵌框架与事件处理器，离线页只保留正文与图片。
+	// 去掉脚本 / 样式与事件处理器；iframe 只保留 Vimeo 视频（其余嵌入剥掉），
+	// 这样视频链接能带进离线页，导出时再换成本地 mp4 播放标签。
 	inner = reArticleTagBlock.ReplaceAllString(inner, "")
+	inner = reIframeBlock.ReplaceAllStringFunc(inner, func(tag string) string {
+		if reVimeoIframe.MatchString(tag) {
+			return tag
+		}
+		return ""
+	})
 	inner = reEventHandler.ReplaceAllString(inner, "")
 
 	base, err := url.Parse(pageURL)
