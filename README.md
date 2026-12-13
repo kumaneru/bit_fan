@@ -56,7 +56,8 @@ bitfan.id 的离线同步工具：登录一次即可长期使用，把关注的 
 | `--config PATH` | 配置文件路径（默认 exe 旁的 `config.yaml`，也可用环境变量 `BITFAN_HOME` 改目录） |
 | `--proxy URL` | 代理地址，覆盖 `config.yaml` |
 | `--media-dir DIR` | 媒体根目录，覆盖 `config.yaml` |
-| `--live` / `--no-live` | 本次运行强制保活 / 强制只同步一次（不写回 config） |
+| `--live` / `--no-live` | 本次运行强制保活 / 强制只同步一次（只在本次生效，不写回 config） |
+| `--save` / `-save` | 把本次的 `--live` / `--no-live` 写进 `config.yaml`，之后不带参数启动就按它来 |
 | `--interval 1m` | 保活间隔，配合 `--live` 使用；非保活路径传它会报错 |
 | `--no-record` | 关闭自动录制（保活监控时不再自动录开播） |
 | `--browser PATH` | 指定录制用的浏览器可执行文件（默认自动查找 Edge / Chrome） |
@@ -79,6 +80,7 @@ live: false                        # 双击 exe 时是否进入保活监控；fa
 | 双击 exe，`live: false` | 只同步一次，结束后显示 fc 与会员标记 |
 | 双击 exe，`live: true` | 直接进入保活监控 |
 | `bit_fan --live` / `bit_fan --no-live` | 本次强制保活 / 强制只同步一次 |
+| `bit_fan --live --save` | 强制保活，并把 `live: true` 写回 config（以后不带参数就是保活） |
 | `bit_fan live` | 永远保活，不受 config 影响 |
 
 其余都是代码里的固定值，需要调整请改代码重新编译。

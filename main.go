@@ -58,6 +58,8 @@ type globalFlags struct {
 	noRecord bool
 	// browser 指定录制用的浏览器可执行文件（默认自动查找 Edge / Chrome）。
 	browser string
+	// save 表示把本次的 --live / --no-live 写回 config.yaml，之后不带参数启动也照它来。
+	save bool
 }
 
 func run(args []string) error {
@@ -107,6 +109,9 @@ func run(args []string) error {
 		case "--no-record", "-no-record":
 			gf.noRecord = true
 			args = args[1:]
+		case "--save", "-save":
+			gf.save = true
+			args = args[1:]
 		case "--browser":
 			if len(args) < 2 {
 				return errors.New("--browser 需要参数（浏览器可执行文件路径）")
@@ -128,6 +133,25 @@ func run(args []string) error {
 	// 第一次运行（config.yaml 刚生成）：先问代理，登录与同步都要用到。
 	if len(args) == 0 || (len(args) > 0 && args[0] != "help" && args[0] != "logout") {
 		firstRunProxy(gf)
+	}
+
+	// --save：把本次的 --live / --no-live 写进 config.yaml（默认只是本次生效，不写回）。
+	if gf.save {
+		if gf.live == nil {
+			return errors.New("--save 需要配合 --live 或 --no-live 使用（把本次选择写进 config.yaml）")
+		}
+		config.Conf.Live = *gf.live
+		if err := config.Save(); err != nil {
+			return fmt.Errorf("写回 config.yaml 失败: %v", err)
+		}
+		fmt.Printf("已写入 %s：live: %v（之后不带参数启动也按它来）\n", config.ConfigPath, *gf.live)
+	} else if gf.live != nil {
+		// 明确提示：--live / --no-live 只是本次的开关。
+		what := "保活监控"
+		if !*gf.live {
+			what = "只同步一次"
+		}
+		fmt.Printf("提示: 本次按%s运行（--live/--no-live 只在本次生效，不写回 config.yaml；要长期如此请加 --save）\n", what)
 	}
 
 	// --interval 只有保活监控才用得上；非保活路径直接报错，免得被静默忽略。
@@ -216,8 +240,10 @@ func printUsage() {
   --proxy URL       代理地址，例如 http://127.0.0.1:7897（覆盖 config.yaml）
   --media-dir DIR   媒体根目录（覆盖 config.yaml）
   --debug           打印请求与 SQL 日志
-  --live            本次运行强制保活监控（覆盖 config.yaml 的 live）
-  --no-live         本次运行强制只同步一次（覆盖 config.yaml 的 live）
+  --live            本次运行强制保活监控（只在本次生效，不写回 config.yaml）
+  --no-live         本次运行强制只同步一次（只在本次生效）
+  --save            把本次的 --live / --no-live 写进 config.yaml，
+                    之后不带参数启动（含双击 exe）就按它来
   --interval DUR    保活监控的同步间隔，例如 1m / 30s（默认 3m，仅保活时有效）
   --no-record       关闭自动录制（保活监控时不再自动录开播）
   --browser PATH    指定录制用的浏览器可执行文件（默认自动查找 Edge / Chrome）
