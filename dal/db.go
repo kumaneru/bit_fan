@@ -153,6 +153,17 @@ func SaveBroadcastComments(rows []BroadcastComment) error {
 	return upsert(&rows, "id")
 }
 
+// MarkBroadcastDetailFetched 标记这场直播已经完整抓过一次（详情 + 评论，
+// 评论 0 条也算），之后同步不再重复请求。
+func MarkBroadcastDetailFetched(id int64) error {
+	dbLock.Lock()
+	defer dbLock.Unlock()
+	return db.Model(&Broadcasting{}).Where("id = ?", id).Updates(map[string]any{
+		"detail_fetched":    true,
+		"detail_fetched_at": Now(),
+	}).Error
+}
+
 // SaveBroadcastRecord 只更新本地录制结果字段。
 func SaveBroadcastRecord(id int64, path, method string, bytes int64, at int64) error {
 	dbLock.Lock()

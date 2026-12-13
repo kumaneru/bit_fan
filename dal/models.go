@@ -230,11 +230,15 @@ type Broadcasting struct {
 	ReplayBytes int64  `gorm:"column:replay_bytes" json:"replay_bytes"`
 	ReplayAt    int64  `gorm:"column:replay_at" json:"replay_at"`
 	// CommentCount 是本地已抓到的评论数。
-	CommentCount int64  `gorm:"column:comment_count" json:"comment_count"`
-	TipCount     int64  `gorm:"column:tip_count" json:"tip_count"`
-	TipAmount    int64  `gorm:"column:tip_amount" json:"tip_amount"`
-	RawJSON      string `gorm:"column:raw_json" json:"raw_json"`
-	SyncedAt     int64  `gorm:"column:synced_at" json:"synced_at"`
+	CommentCount int64 `gorm:"column:comment_count" json:"comment_count"`
+	// DetailFetched 表示这场直播已经完整抓过一次（详情 + 评论，评论 0 条也算），
+	// 之后同步不再重复请求。没有会员权限的直播不会去抓，这个标记一直是 false。
+	DetailFetched   bool   `gorm:"column:detail_fetched" json:"detail_fetched"`
+	DetailFetchedAt int64  `gorm:"column:detail_fetched_at" json:"detail_fetched_at"`
+	TipCount        int64  `gorm:"column:tip_count" json:"tip_count"`
+	TipAmount       int64  `gorm:"column:tip_amount" json:"tip_amount"`
+	RawJSON         string `gorm:"column:raw_json" json:"raw_json"`
+	SyncedAt        int64  `gorm:"column:synced_at" json:"synced_at"`
 }
 
 // TableName 指定表名。

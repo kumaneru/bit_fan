@@ -765,7 +765,7 @@ func (s *Syncer) syncBroadcastings(owner *dal.Owner) {
 		} else {
 			s.logf("  直播中: %s（%s，%s）", nonEmpty(now.Title, "无标题"), liveTypeLabel(now.Type),
 				authorizedText(now.Authorized))
-			if now.URLToken != "" {
+			if now.URLToken != "" && now.Authorized {
 				if n, err := SyncComments(s.Client, sub, now.URLToken, row.ID, owner.Code, 0, s.logf); err != nil {
 					s.logf("  [warn] 抓取直播评论失败: %v", err)
 				} else if n > 0 {
@@ -776,29 +776,45 @@ func (s *Syncer) syncBroadcastings(owner *dal.Owner) {
 	}
 
 	// 直播列表（含已结束、可能有回放的）
+	//
+	// 列表里没有的场次（被原作者删除 / 下架）**不删除本地记录**：
+	// 数据库是唯一数据源，评论、录制、回放与导出页都按库里的行来，缺一场就是少一条新闻，
+	// 不会反向清理。抓取只做「新增 / 更新」，从不删行。
 	resp, err := s.Client.Broadcastings(sub, 1, 50)
 	if err != nil || len(resp.Broadcastings) == 0 {
 		return
 	}
+	total := len(resp.Broadcastings)
 	saved := 0
-	for _, item := range resp.Broadcastings {
+	for i, item := range resp.Broadcastings {
 		b, err := bitfan.ParseBroadcasting(item)
 		if err != nil || b == nil {
+			s.progressf("\r  直播 %d/%d", i+1, total)
 			continue
 		}
+		// 这一轮要逐场过一遍，已结束且本地没评论的还要再抓一次评论，慢的时候要几十秒。
+		s.progressf("\r  直播 %d/%d  %s", i+1, total, shortTitle(nonEmpty(b.Title, "无标题")))
 		if _, err := SaveBroadcasting(b, owner.Code, sub); err != nil {
 			continue
 		}
 		saved++
-		// 已结束但本地还没有评论的，顺手补抓一遍。
-		if !b.OnAir() && b.URLToken != "" {
-			if old, err := dal.GetBroadcasting(b.ID); err == nil && old != nil && old.CommentCount == 0 {
+		// 已结束的直播：只有「有会员权限 + 还没抓过」的才抓一次（详情 + 评论）。
+		// 没权限的连直播本身都拿不到，抓评论只会一场一个 401；抓过的（哪怕 0 条评论）也不再重复。
+		if !b.OnAir() && b.URLToken != "" && b.Authorized {
+			if old, err := dal.GetBroadcasting(b.ID); err == nil && old != nil && !old.DetailFetched {
+				s.progressf("\r  直播 %d/%d  抓详情与评论：%s                  ", i+1, total, shortTitle(nonEmpty(b.Title, "无标题")))
+				// 列表给的是精简信息，详情更全（多 host_ids 等），顺手补上。
+				if d, err := s.Client.BroadcastingDetail(sub, b.URLToken); err == nil && d != nil && d.ID == b.ID {
+					_, _ = SaveBroadcasting(d, owner.Code, sub)
+				}
 				if _, err := SyncComments(s.Client, sub, b.URLToken, b.ID, owner.Code, 0, nil); err == nil {
 					refreshCommentStats(b.ID)
+					_ = dal.MarkBroadcastDetailFetched(b.ID)
 				}
 			}
 		}
 	}
+	s.progressf("\r                                                                        \r")
 	if saved > 0 {
 		s.logf("  直播 %d 场", saved)
 	}

@@ -84,6 +84,8 @@ func SaveBroadcasting(b *bitfan.Broadcasting, ownerCode, subdomain string) (*dal
 		row.ReplayBytes = old.ReplayBytes
 		row.ReplayAt = old.ReplayAt
 		row.CommentCount = old.CommentCount
+		row.DetailFetched = old.DetailFetched
+		row.DetailFetchedAt = old.DetailFetchedAt
 		row.TipCount = old.TipCount
 		row.TipAmount = old.TipAmount
 	}
@@ -575,6 +577,8 @@ func (s *Syncer) ExportLive(owner *dal.Owner) error {
 		}
 		if row.Status == "on_air" {
 			b.WriteString(" · <span class=\"lock\">直播中</span>")
+		} else if !row.Authorized {
+			b.WriteString(" · <span class=\"lock\">未授权</span>")
 		}
 		b.WriteString("</span></li>\n")
 	}
