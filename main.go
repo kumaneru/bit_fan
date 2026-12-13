@@ -227,7 +227,8 @@ func printUsage() {
   status            查看登录状态、代理、数据库与媒体目录
   logout            清除本地会话
   live [--interval 3m] [--poll 5s]
-                          保活监控：按 --interval 循环同步，同时续期登录态（Ctrl+C 退出）
+                          保活监控：启动后立即跑首轮全量同步（过程实时输出），
+                          之后按 --interval 循环同步，同时续期登录态（Ctrl+C 退出）
                           --interval 是「同步间隔」，与开播检测无关；
                           开播检测是独立轮询，默认 5 秒（--poll），检测到开播立即开始录制
   record [--direct] [--browser PATH]
@@ -721,12 +722,35 @@ func cmdLive(args []string, gf globalFlags) error {
 
 	fmt.Printf("保活监控已启动：每 %s 同步一次，Ctrl+C 退出\n", *interval)
 	fmt.Printf("媒体目录: %s\n", config.MediaRoot())
+	fmt.Println("立即开始首轮扫描（全量同步，过程实时输出）")
 
 	round := 0
 	failures := 0
 	for {
 		round++
-		syncer.Incremental = round > 1 // 首轮全量导出，之后只在有新内容时导出
+		// 首轮全量导出，并且边扫描边打印：保活模式平时要把日志攒到一轮结束才吐，
+		// 首轮动辄几十秒甚至几分钟，不实时输出会让人以为「启动后什么都没干、在等下一轮」。
+		first := round == 1
+		syncer.Incremental = !first
+		if first {
+			// 首轮直接打印，并让逐条进度（\r 原地刷新）也能看见；
+			// 打印整行日志前先把进度行擦掉，免得两行糊在一起。
+			clearLine := func() { fmt.Printf("\r%-120s\r", "") }
+			syncer.Log = func(format string, args ...any) {
+				clearLine()
+				fmt.Printf(format+"\n", args...)
+			}
+			syncer.Progress = func(format string, args ...any) { fmt.Printf(format, args...) }
+			if syncer.Downloader != nil {
+				syncer.Downloader.Log = syncer.Log
+			}
+		} else {
+			syncer.Log = logf
+			syncer.Progress = nil
+			if syncer.Downloader != nil {
+				syncer.Downloader.Log = logf
+			}
+		}
 		start := time.Now()
 		if err := syncer.Client.KeepAlive(); err != nil {
 			logf("[warn] 保活失败（将由同步流程尝试自动重登）: %v", err)
@@ -748,7 +772,7 @@ func cmdLive(args []string, gf globalFlags) error {
 			}
 		} else {
 			failures = 0
-			flush(round == 1 || changed)
+			flush(first || changed)
 			newMedia := 0
 			if syncer.Downloader != nil {
 				newMedia = syncer.Downloader.Stats.Downloaded
