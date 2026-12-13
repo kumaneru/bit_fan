@@ -209,6 +209,7 @@ go build -o bit_fan.exe .
 
 正式版本打在 tag 上（形如 `v2026.12.09`），推送 tag 后 CI 会构建
 Windows / Linux / macOS 三份产物并自动创建 GitHub Release，直接到 Releases 页下载即可。
+发布说明由 CI 用 `上一个 tag..本 tag` 的提交列表生成（带 commit 短哈希），末尾附完整对比链接。
 
 **分发时只发 `bit_fan.exe` 即可**（单文件约 17 MB，HTML 模板都在代码里），
 对方放到一个可写文件夹里首次运行会自动生成 `config.yaml`、`session.json`、`bit_fan.db`。
