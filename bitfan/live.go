@@ -3,6 +3,7 @@ package bitfan
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"strconv"
 )
@@ -109,7 +110,7 @@ type BroadcastComment struct {
 	OwnerFlag    bool            `json:"owner_flag"`
 	Body         string          `json:"body"`
 	HeartCount   *int64          `json:"heart_count"`
-	Amount       *int64          `json:"amount"`
+	Amount       *float64        `json:"amount"` // 接口对带小数的金额返回 160.0，用 int64 会整页解析失败
 	Currency     *string         `json:"currency"`
 	CampaignID   *int64          `json:"campaign_id"`
 	CampaignCode *string         `json:"campaign_code"`
@@ -127,7 +128,7 @@ func (c *BroadcastComment) AmountValue() int64 {
 	if c.Amount == nil {
 		return 0
 	}
-	return *c.Amount
+	return int64(math.Round(*c.Amount))
 }
 
 // HeartValue 返回点赞数（无数据时为 0）。

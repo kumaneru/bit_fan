@@ -158,6 +158,11 @@ func Record(ctx context.Context, opts Options) (*Result, error) {
 	var lastChunkAt atomic.Int64
 	lastChunkAt.Store(time.Now().UnixNano())
 
+	// 页面自身的 JS 异常经常一串一串重复（例如站点订阅逻辑在无头环境里失败），
+	// 同一个错误只打第一次，避免把真正的录制信息淹掉。
+	pageErrs := map[string]int{}
+	var pageErrsMu sync.Mutex
+
 	// 事件循环：把页面回传的分片写盘。
 	go func() {
 		for {
@@ -197,7 +202,14 @@ func Record(ctx context.Context, opts Options) (*Result, error) {
 						if d == "" {
 							d = p.ExceptionDetails.Text
 						}
-						logf("[warn] 页面异常: %s", truncate(d, 200))
+						key := truncate(d, 80)
+						pageErrsMu.Lock()
+						first := pageErrs[key] == 0
+						pageErrs[key]++
+						pageErrsMu.Unlock()
+						if first {
+							logf("[warn] 页面异常: %s（同类错误后续不再重复打印，不影响录制文件本身）", truncate(d, 200))
+						}
 					}
 				}
 			}
@@ -210,10 +222,11 @@ func Record(ctx context.Context, opts Options) (*Result, error) {
 	}
 
 	start := time.Now()
-	var lastReport time.Time
+	lastReport := time.Now()
 	var lastBytes int64
 	started := false
 	loginWarned := false
+	chunkWarned := false
 	stopped := false
 
 	ticker := time.NewTicker(3 * time.Second)
@@ -233,6 +246,15 @@ func Record(ctx context.Context, opts Options) (*Result, error) {
 		_ = f.Sync()
 		mu.Unlock()
 		size := atomic.LoadInt64(&written)
+		pageErrsMu.Lock()
+		if len(pageErrs) > 0 {
+			total := 0
+			for _, n := range pageErrs {
+				total += n
+			}
+			logf("页面自身报错 %d 次（%d 类），与录制文件无关", total, len(pageErrs))
+		}
+		pageErrsMu.Unlock()
 		res := &Result{
 			Path:     opts.OutPath,
 			Bytes:    size,
@@ -298,6 +320,12 @@ func Record(ctx context.Context, opts Options) (*Result, error) {
 			logf("录制中 · 已录 %s · 轨道 %d · 分片 %d · 浏览器 %s",
 				humanBytes(cur), st.Tracks, st.Chunks, browserName)
 			lastReport = time.Now()
+		}
+		// 页面在出分片、本地却一直是 0 字节：说明分片没送到 Go 侧，打出页面日志便于定位。
+		if cur == 0 && st.Chunks > 0 && !chunkWarned {
+			chunkWarned = true
+			logf("[warn] 页面已有 %d 个分片（页面累计 %s），本地仍无数据；页面日志: %s",
+				st.Chunks, humanBytes(st.Bytes), strings.Join(st.Log, " | "))
 		}
 		lastBytes = cur
 
