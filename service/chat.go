@@ -37,6 +37,9 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 		return 0, fmt.Errorf("站点 %s 缺少 stock.code，无法拉取聊天", owner.Name)
 	}
 
+	// 不管中途正常结束还是报错，都把进度行擦掉，后面的日志不会接在半截进度后面。
+	defer s.progressf("\r%*s\r", 120, "")
+
 	totalNew := 0
 	pages := 0
 
@@ -79,6 +82,7 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 	// 2) 向前补齐新消息（本地已有记录时）
 	if preMax > 0 {
 		cursor := preMax
+		newPages := 0 // 只数这一步翻了几页，进度里的「第 N 页」才对得上
 		for pages < maxPages {
 			chats, _, err := fetch(bitfan.ChatsQuery{
 				RoomID: room.ID, Cursor: cursor, Exclude: true,
@@ -95,6 +99,11 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 				return totalNew, err
 			}
 			totalNew += res.NewContents
+			newPages++
+			// 首次同步翻的是整个房间的历史，几百页、上万条，中途没有反馈很像卡死。
+			// 进度行用 \r 原地刷新：左边是起点，箭头右边是刚读到的位置。
+			s.progressf("\r    聊天室 %s 取新消息 content %d → %d · 第 %d 页",
+				shortTitle(room.Name), preMax, res.MaxID, newPages)
 			if res.MaxID <= cursor {
 				break // 没有推进，避免死循环
 			}
@@ -121,6 +130,9 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 		if cursor == 0 && len(tailChats) > 0 {
 			cursor = contentMinID(tailChats)
 		}
+		// 记下开始回溯的位置，进度行里用它当起点，方便判断这次是从哪儿翻起的。
+		startCursor := cursor
+		backPages := 0 // 同理：只数回溯翻了几页
 		oldestChatID := int64(0)
 		if tailMeta != nil {
 			oldestChatID = tailMeta.OldestID
@@ -141,6 +153,9 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 				return totalNew, err
 			}
 			totalNew += res.NewContents
+			backPages++
+			s.progressf("\r    聊天室 %s 回溯 content %d → %d · 第 %d 页 · 新增 %d 条",
+				shortTitle(room.Name), startCursor, res.MinID, backPages, totalNew)
 			if meta != nil && meta.OldestID > 0 {
 				oldestChatID = meta.OldestID
 			}

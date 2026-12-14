@@ -611,13 +611,31 @@ func buildSyncer(gf globalFlags) (*service.Syncer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &service.Syncer{
+	syncer := &service.Syncer{
 		Client:     client,
 		Downloader: dl,
-		Log:        func(format string, args ...any) { fmt.Printf(format+"\n", args...) },
-		// 单次同步时逐条刷新正文/导航抓取进度；live 保活模式会覆盖成 nil。
+		Log:        consoleLogger(),
+		// 单次同步时逐条刷新正文/导航/聊天回溯进度；live 保活模式会覆盖成 nil。
 		Progress: func(format string, args ...any) { fmt.Printf(format, args...) },
-	}, nil
+	}
+	if dl != nil {
+		dl.Log = syncer.Log
+	}
+	return syncer, nil
+}
+
+// clearProgressLine 擦掉当前行的 \r 进度（宽度按最长的进度行留足，中文按双宽算）。
+func clearProgressLine() { fmt.Printf("\r%-140s\r", "") }
+
+// consoleLogger 返回「先擦进度行再整行输出」的日志函数。
+//
+// 进度行是用 \r 原地刷新的，如果整行日志（尤其是下载器的 [owner] 行）直接打出去，
+// 就会接在半截进度后面，看起来像一堆乱码。所以统一在输出前清一次行。
+func consoleLogger() func(format string, args ...any) {
+	return func(format string, args ...any) {
+		clearProgressLine()
+		fmt.Printf(format+"\n", args...)
+	}
 }
 
 // runSync 同步全部站点并打印结果汇总；检测到正在直播时询问是否录制。
@@ -761,11 +779,7 @@ func cmdLive(args []string, gf globalFlags) error {
 		if first {
 			// 首轮直接打印，并让逐条进度（\r 原地刷新）也能看见；
 			// 打印整行日志前先把进度行擦掉，免得两行糊在一起。
-			clearLine := func() { fmt.Printf("\r%-120s\r", "") }
-			syncer.Log = func(format string, args ...any) {
-				clearLine()
-				fmt.Printf(format+"\n", args...)
-			}
+			syncer.Log = consoleLogger()
 			syncer.Progress = func(format string, args ...any) { fmt.Printf(format, args...) }
 			if syncer.Downloader != nil {
 				syncer.Downloader.Log = syncer.Log
