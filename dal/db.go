@@ -296,6 +296,22 @@ func GetRoom(roomID int64) (*ChatRoom, error) {
 	return &out, nil
 }
 
+// SetRoomSkipChats 设置某聊天室是否停止拉取聊天记录（只保留房间元数据）。
+// 只改这一个字段，不动已经抓到的消息。
+func SetRoomSkipChats(roomID int64, skip bool) error {
+	dbLock.Lock()
+	defer dbLock.Unlock()
+	return db.Model(&ChatRoom{}).Where("id = ?", roomID).
+		Update("skip_chats", skip).Error
+}
+
+// CountContents 返回某聊天室本地的消息条数。
+func CountContents(roomID int64) int64 {
+	var n int64
+	_ = DB().Model(&ChatContent{}).Where("room_id = ?", roomID).Count(&n).Error
+	return n
+}
+
 // ContentIDRange 返回某聊天室本地已同步的 content id 范围。
 func ContentIDRange(roomID int64) (minID, maxID int64, err error) {
 	var row struct {

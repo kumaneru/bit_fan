@@ -103,7 +103,10 @@ type ChatRoom struct {
 	// MinContentID / MaxContentID 是本地已同步到的 content id 范围。
 	MinContentID int64 `gorm:"column:min_content_id" json:"min_content_id"`
 	MaxContentID int64 `gorm:"column:max_content_id" json:"max_content_id"`
-	SyncedAt     int64 `gorm:"column:synced_at" json:"synced_at"`
+	// SkipChats 为 true 表示只保留房间元数据，不拉取这个聊天室的聊天记录。
+	// 用户可以在首次同步时选择，也可以随时用 --set-groupchats 改。
+	SkipChats bool  `gorm:"column:skip_chats" json:"skip_chats"`
+	SyncedAt  int64 `gorm:"column:synced_at" json:"synced_at"`
 }
 
 // TableName 指定表名。

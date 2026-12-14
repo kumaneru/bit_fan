@@ -45,6 +45,11 @@ type Syncer struct {
 	Synced []dal.Owner
 	// Summary 是本次同步的计数。
 	Summary Summary
+
+	// AskChatRooms 在首次见到某站点的聊天室时调用（只传本地还没有记录的房间），
+	// 返回其中「不拉取聊天记录」的 room id 集合。为 nil 表示不询问，全部照旧拉取
+	// （保活模式与脚本调用就是这样，免得卡在等人输入）。
+	AskChatRooms func(owner *dal.Owner, fresh []*dal.ChatRoom) map[int64]bool
 }
 
 // Changed 返回本轮是否有新内容。
@@ -661,22 +666,15 @@ func shortTitle(s string) string {
 	return s
 }
 
-// syncChatrooms 同步聊天室与聊天记录。
-func (s *Syncer) syncChatrooms(owner *dal.Owner) {
-	if owner.StockCode == "" {
-		s.logf("  该站点缺少 stock.code，跳过聊天室")
-		return
-	}
+// FetchRooms 拉取聊天室列表并写入数据库，只更新房间元数据，不抓任何聊天记录。
+// 第二个返回值是本地原本没有的房间（首次同步 / 站点新增了聊天室），调用方可以据此询问用户。
+func (s *Syncer) FetchRooms(owner *dal.Owner) ([]*dal.ChatRoom, []*dal.ChatRoom, error) {
 	resp, err := s.Client.Chatrooms(owner.StockCode, false)
 	if err != nil {
-		s.logf("  [warn] 获取聊天室失败: %v", err)
-		return
+		return nil, nil, err
 	}
-	if len(resp.Chatrooms) == 0 {
-		s.logf("  聊天室 0 个")
-		return
-	}
-
+	rooms := make([]*dal.ChatRoom, 0, len(resp.Chatrooms))
+	var fresh []*dal.ChatRoom
 	for _, r := range resp.Chatrooms {
 		room := &dal.ChatRoom{
 			ID: r.ID, OwnerCode: owner.Code, StockCode: owner.StockCode,
@@ -697,24 +695,64 @@ func (s *Syncer) syncChatrooms(owner *dal.Owner) {
 		}
 		room.DirName = s.ensureRoomDirName(room)
 
-		// 保留本地已同步范围
+		// 保留本地的同步范围与「不拉取」标记，否则每轮都会被冲回默认值。
 		if existing, err := dal.GetRoom(room.ID); err == nil && existing != nil {
 			room.MinContentID = existing.MinContentID
 			room.MaxContentID = existing.MaxContentID
+			room.SkipChats = existing.SkipChats
+		} else {
+			fresh = append(fresh, room)
 		}
 		if err := dal.SaveChatRoom(room); err != nil {
-			s.logf("  [warn] 保存聊天室失败: %v", err)
-			continue
+			s.logf("  [warn] 保存聊天室 %s 失败: %v", room.Name, err)
 		}
+		rooms = append(rooms, room)
+	}
+	return rooms, fresh, nil
+}
+
+// syncChatrooms 同步聊天室与聊天记录。
+func (s *Syncer) syncChatrooms(owner *dal.Owner) {
+	if owner.StockCode == "" {
+		s.logf("  该站点缺少 stock.code，跳过聊天室")
+		return
+	}
+	rooms, fresh, err := s.FetchRooms(owner)
+	if err != nil {
+		s.logf("  [warn] 获取聊天室失败: %v", err)
+		return
+	}
+	if len(rooms) == 0 {
+		s.logf("  聊天室 0 个")
+		return
+	}
+
+	// 第一次见到这些聊天室：让用户先选哪些要拉、哪些只留房间信息。
+	if len(fresh) > 0 && s.AskChatRooms != nil {
+		skip := s.AskChatRooms(owner, fresh)
+		for _, room := range fresh {
+			room.SkipChats = skip[room.ID]
+			if err := dal.SetRoomSkipChats(room.ID, room.SkipChats); err != nil {
+				s.logf("  [warn] 保存聊天室 %s 的拉取设置失败: %v", room.Name, err)
+			}
+		}
+	}
+
+	for _, room := range rooms {
 		s.Summary.Rooms++
 
-		if !r.Authorized {
+		if !room.Authorized {
 			s.Summary.SkippedRooms++
-			s.logf("  - 聊天室 %s (id=%d) 未授权，跳过", r.Name, r.ID)
+			s.logf("  - 聊天室 %s (id=%d) 未授权，跳过", room.Name, room.ID)
 			continue
 		}
 
-		s.logf("  - 聊天室 %s (id=%d, 未读 %d) 同步中 ...", r.Name, r.ID, r.UnreadCount)
+		if room.SkipChats {
+			s.logf("  - 聊天室 %s (id=%d) 设为不拉取聊天记录，跳过", room.Name, room.ID)
+			continue
+		}
+
+		s.logf("  - 聊天室 %s (id=%d, 未读 %d) 同步中 ...", room.Name, room.ID, room.UnreadCount)
 		newCount, err := s.syncRoomChats(owner, room)
 		if err != nil {
 			s.logf("    [warn] 同步聊天失败: %v", err)

@@ -58,6 +58,8 @@ type globalFlags struct {
 	noRecord bool
 	// browser 指定录制用的浏览器可执行文件（默认自动查找 Edge / Chrome）。
 	browser string
+	// chats 表示只管理聊天室拉取设置：不抓取内容，列出表格并交互切换。
+	chats bool
 	// save 表示把本次的 --live / --no-live 写回 config.yaml，之后不带参数启动也照它来。
 	save bool
 }
@@ -112,6 +114,9 @@ func run(args []string) error {
 		case "--save", "-save":
 			gf.save = true
 			args = args[1:]
+		case "--set-groupchats", "-set-groupchats":
+			gf.chats = true
+			args = args[1:]
 		case "--browser":
 			if len(args) < 2 {
 				return errors.New("--browser 需要参数（浏览器可执行文件路径）")
@@ -158,6 +163,14 @@ func run(args []string) error {
 	livePath := (len(args) == 0 && config.LiveMode()) || (len(args) > 0 && args[0] == "live")
 	if gf.interval > 0 && !livePath {
 		return errors.New("--interval 只在保活监控时有效（bit_fan live / --live / config.yaml 的 live: true）")
+	}
+
+	// --set-groupchats：只管理聊天室拉取设置，不做任何抓取。
+	if gf.chats {
+		if err := ensureSession(gf); err != nil {
+			return err
+		}
+		return cmdChatRooms(gf)
 	}
 
 	// 不带子命令（= 双击 exe）：按 config.yaml 的 live（可被 --live / --no-live 覆盖）
@@ -247,6 +260,8 @@ func printUsage() {
   --interval DUR    保活监控的同步间隔，例如 1m / 30s（默认 3m，仅保活时有效）
   --no-record       关闭自动录制（保活监控时不再自动录开播）
   --browser PATH    指定录制用的浏览器可执行文件（默认自动查找 Edge / Chrome）
+  --set-groupchats  只管理聊天室的拉取设置：不抓取任何内容，列出各 FC 的聊天室
+                    （[x] = 拉取，[ ] = 不拉取），方向键 + 空格切换，回车保存
 
 命令:
   login             登录一次（账号密码），登录态写入 session.json 长期复用
@@ -645,6 +660,11 @@ func runSync(gf globalFlags) error {
 		return err
 	}
 	defer dal.Close()
+	if stdinIsConsole() {
+		// 第一次见到某站点的聊天室时，列出来让用户选：[x] = 拉取，[ ] = 不拉取。
+		// 保活模式（cmdLive）不设置它，免得挂在后台等人输入。
+		syncer.AskChatRooms = askFreshRooms
+	}
 	if err := syncer.Run(); err != nil {
 		return err
 	}
@@ -781,12 +801,18 @@ func cmdLive(args []string, gf globalFlags) error {
 			// 打印整行日志前先把进度行擦掉，免得两行糊在一起。
 			syncer.Log = consoleLogger()
 			syncer.Progress = func(format string, args ...any) { fmt.Printf(format, args...) }
+			// 首轮是新房间的第一次机会：列出聊天室让用户选（只在真终端里，后台运行不会卡住）。
+			if stdinIsConsole() {
+				syncer.AskChatRooms = askFreshRooms
+			}
 			if syncer.Downloader != nil {
 				syncer.Downloader.Log = syncer.Log
 			}
 		} else {
 			syncer.Log = logf
 			syncer.Progress = nil
+			// 后续轮次在后台静默运行，不能停下来等人输入；新增房间按默认（拉取）处理。
+			syncer.AskChatRooms = nil
 			if syncer.Downloader != nil {
 				syncer.Downloader.Log = logf
 			}
