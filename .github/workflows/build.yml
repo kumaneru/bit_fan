@@ -18,21 +18,21 @@ concurrency:
 jobs:
   build:
     name: ${{ matrix.goos }}-${{ matrix.goarch }}
-    runs-on: ${{ matrix.os }}
+    # 三个平台都在 ubuntu 上交叉编译（纯 Go，CGO 关闭）。
+    # 原先 darwin 用 macos-latest，私有仓库的 macOS runner 经常排队十几分钟，
+    # 一旦排队超时 job 被取消，整个 run 判失败、Release 也不会发。
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            goos: windows
+          - goos: windows
             goarch: amd64
             ext: .exe
-          - os: ubuntu-latest
-            goos: linux
+          - goos: linux
             goarch: amd64
             ext: ''
-          - os: macos-latest
-            goos: darwin
+          - goos: darwin
             goarch: arm64
             ext: ''
 
@@ -46,10 +46,13 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # vet / test 只在一个 job 里跑，三个平台各跑一遍没有意义。
       - name: Vet
+        if: matrix.goos == 'linux'
         run: go vet ./...
 
       - name: Test
+        if: matrix.goos == 'linux'
         run: go test ./...
 
       - name: Build
