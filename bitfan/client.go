@@ -12,7 +12,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"bit_fan/config"
@@ -106,13 +108,81 @@ func captureCookies(resp *http.Response) {
 	}
 }
 
+// 429 限流处理：全进程共用一个冷却终点。
+//
+// 服务端返回 429 时往往带 Retry-After（秒数或 HTTP 日期）。同步/录制是单进程串行请求，
+// 只要记住这个时间点，在冷却结束前所有请求（API、网页、下载）先等够了再发；
+// 否则一轮同步里后续请求会接着撞 429，整轮直接失败。
+var (
+	rateMu    sync.Mutex
+	rateUntil time.Time
+)
+
+// rateLimitWait 阻塞到当前 429 冷却结束。
+func rateLimitWait() {
+	rateMu.Lock()
+	until := rateUntil
+	rateMu.Unlock()
+	if d := time.Until(until); d > 0 {
+		time.Sleep(d)
+	}
+}
+
+// noteRateLimit 按 Retry-After 记录冷却终点，返回本次要等多久。
+func noteRateLimit(resp *http.Response) time.Duration {
+	wait := parseRetryAfter(resp.Header.Get("Retry-After"))
+	rateMu.Lock()
+	if t := time.Now().Add(wait); t.After(rateUntil) {
+		rateUntil = t
+	}
+	rateMu.Unlock()
+	return wait
+}
+
+// parseRetryAfter 解析 Retry-After 头：秒数或 HTTP 日期；没有/无效时按 30 秒。
+// 下限 1 秒，上限 10 分钟（防服务端给出离谱的长等待）。
+func parseRetryAfter(v string) time.Duration {
+	const (
+		fallback = 30 * time.Second
+		minWait  = time.Second
+		maxWait  = 10 * time.Minute
+	)
+	clamp := func(d time.Duration) time.Duration {
+		if d < minWait {
+			return minWait
+		}
+		if d > maxWait {
+			return maxWait
+		}
+		return d
+	}
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return fallback
+	}
+	if n, err := strconv.Atoi(v); err == nil {
+		if n < 0 {
+			return fallback
+		}
+		return clamp(time.Duration(n) * time.Second)
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		return clamp(time.Until(at))
+	}
+	return fallback
+}
+
 // do 发送请求并读取响应体（自动处理 gzip），返回响应与 body。
 func (c *Client) do(req *http.Request) (*http.Response, []byte, error) {
+	rateLimitWait()
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		noteRateLimit(resp)
+	}
 
 	var reader io.Reader = resp.Body
 	if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
@@ -218,6 +288,10 @@ func (c *Client) APIGetRaw(path string, query url.Values) ([]byte, error) {
 				"若响应来自 AWS WAF（server: awselb），说明当前出口 IP 被拦，"+
 				"请在 config.yaml 的 proxy 或 --proxy 指定境外代理（当前代理：%s）",
 				truncate(string(body), 200), config.ProxyDesc())
+		case resp.StatusCode == http.StatusTooManyRequests:
+			// 429：冷却时间已由 do() 记下，下一轮请求前会等够 Retry-After 再发。
+			lastErr = fmt.Errorf("限流 429（Retry-After 后重试）")
+			continue
 		case resp.StatusCode >= 500:
 			lastErr = fmt.Errorf("服务端 %s：%s", resp.Status, truncate(string(body), 200))
 			sleepBackoff(attempt)
@@ -270,6 +344,9 @@ func (c *Client) DownloadBytes(rawURL string) ([]byte, string, error) {
 				// 预签名过期或被 WAF 拦，重试没有意义。
 				return nil, "", lastErr
 			}
+			if resp.StatusCode == http.StatusTooManyRequests {
+				continue // 冷却已记录，do() 下一轮会等够再发
+			}
 			sleepBackoff(attempt)
 			continue
 		}
@@ -299,11 +376,15 @@ func (c *Client) DownloadToFile(rawURL, dst string) (int64, string, string, erro
 		req.Header.Set("User-Agent", config.AppUserAgent)
 		req.Header.Set("Accept", "*/*")
 
+		rateLimitWait()
 		resp, err := c.HTTP.Do(req)
 		if err != nil {
 			lastErr = err
 			sleepBackoff(attempt)
 			continue
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			noteRateLimit(resp)
 		}
 		if resp.StatusCode != http.StatusOK {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
@@ -312,6 +393,9 @@ func (c *Client) DownloadToFile(rawURL, dst string) (int64, string, string, erro
 			if resp.StatusCode == http.StatusForbidden {
 				// 预签名过期或被 WAF 拦，重试没有意义。
 				return 0, "", "", lastErr
+			}
+			if resp.StatusCode == http.StatusTooManyRequests {
+				continue // 冷却已记录，下一轮先 rateLimitWait
 			}
 			sleepBackoff(attempt)
 			continue
