@@ -1,8 +1,10 @@
 package bitfan
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -73,5 +75,18 @@ func TestRateLimitCooldown(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed < 800*time.Millisecond {
 		t.Fatalf("第二次请求没有等够 Retry-After: 只等了 %v", elapsed)
+	}
+}
+
+func TestDownloadToFileSignatureExpired(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("URL signature expired"))
+	}))
+	defer srv.Close()
+	c := NewClient()
+	_, _, _, err := c.DownloadToFile(srv.URL, filepath.Join(t.TempDir(), "x.bin"))
+	if !errors.Is(err, ErrMediaSignatureExpired) {
+		t.Fatalf("流式下载遇到签名过期应返回 ErrMediaSignatureExpired，得到 %v", err)
 	}
 }

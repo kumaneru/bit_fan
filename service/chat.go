@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -311,7 +312,10 @@ func (s *Syncer) persistChats(owner *dal.Owner, room *dal.ChatRoom, chats []bitf
 						OwnerCopyDir: config.Sync.OwnerImageDir,
 					}
 					if _, err := s.Downloader.Save(req); err != nil {
-						s.logf("  [warn] 下载聊天图片失败 (content %d): %v", cc.ID, err)
+						err = s.retryChatMediaExpired(owner, room, req, cc.ID, "image", err)
+						if err != nil {
+							s.logf("  [warn] 下载聊天图片失败 (content %d): %v", cc.ID, err)
+						}
 					}
 				}
 				if cc.VideoURL != "" {
@@ -324,13 +328,70 @@ func (s *Syncer) persistChats(owner *dal.Owner, room *dal.ChatRoom, chats []bitf
 						OwnerCopyDir: config.Sync.OwnerVideoDir,
 					}
 					if _, err := s.Downloader.Save(req); err != nil {
-						s.logf("  [warn] 下载聊天视频失败 (content %d): %v", cc.ID, err)
+						err = s.retryChatMediaExpired(owner, room, req, cc.ID, "movie", err)
+						if err != nil {
+							s.logf("  [warn] 下载聊天视频失败 (content %d): %v", cc.ID, err)
+						}
 					}
 				}
 			}
 		}
 	}
 	return res, nil
+}
+
+// refreshChatMediaURL 聊天附件（S3 预签名约 900 秒过期）下载报「URL signature expired」后，
+// 以该 content 为锚点重取一次同窗口消息，拿到同一附件的新签名地址。取不到返回空串。
+func (s *Syncer) refreshChatMediaURL(owner *dal.Owner, room *dal.ChatRoom, contentID int64, kind string) string {
+	if s.Client == nil || owner == nil || owner.StockCode == "" || room == nil {
+		return ""
+	}
+	pageSize := config.Sync.ChatPageSize
+	chats, _, err := s.Client.Chats(owner.StockCode, bitfan.ChatsQuery{
+		RoomID: room.ID, Cursor: contentID, Exclude: false,
+		MaxIndex: pageSize, SinceIndex: pageSize,
+	})
+	if err != nil {
+		return ""
+	}
+	for _, ch := range chats {
+		for _, cc := range ch.ChatContents {
+			if cc.ID != contentID {
+				continue
+			}
+			if kind == "movie" {
+				return cc.VideoURL
+			}
+			return cc.ImageURL
+		}
+	}
+	return ""
+}
+
+// rememberChatMediaURL 把刷新后的附件地址写回 chat_contents，后续导出与新一次重试都用新地址。
+func rememberChatMediaURL(contentID int64, kind, fresh string) {
+	col := "image_url"
+	if kind == "movie" {
+		col = "video_url"
+	}
+	_ = dal.DB().Model(&dal.ChatContent{}).Where("id = ?", contentID).Update(col, fresh).Error
+}
+
+// retryChatMediaExpired 只在「签名过期」时换新链接重下一次；其他错误原样返回。
+func (s *Syncer) retryChatMediaExpired(owner *dal.Owner, room *dal.ChatRoom, req MediaRequest, contentID int64, kind string, err error) error {
+	if !errors.Is(err, bitfan.ErrMediaSignatureExpired) {
+		return err
+	}
+	fresh := s.refreshChatMediaURL(owner, room, contentID, kind)
+	if fresh == "" {
+		return err
+	}
+	rememberChatMediaURL(contentID, kind, fresh)
+	req.URL = fresh
+	if _, err2 := s.Downloader.Save(req); err2 != nil {
+		return err2
+	}
+	return nil
 }
 
 // needVideoBackfill 判断该房间是否需要为历史视频记录补齐 video_url。

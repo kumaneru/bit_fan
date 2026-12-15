@@ -16,12 +16,14 @@ import (
 	"bit_fan/config"
 )
 
-var errMediaSignatureExpired = errors.New("下载返回 403 Forbidden：URL signature expired")
+// ErrMediaSignatureExpired 表示媒体下载返回 403 且响应体是 "URL signature expired"：
+// S3/CDN 预签名链接过期，需要换新链接再下（不是 WAF 拦截，也不是永久失败）。
+var ErrMediaSignatureExpired = errors.New("下载返回 403 Forbidden：URL signature expired")
 var metaTag = regexp.MustCompile(`(?i)(<meta\s+(?:[^>"']|"[^"]*"|'[^']*')*?)/?>`)
 
 // RetryArticleCover 在 Instagram 封面签名过期时获取同一张封面的新地址。
 func (c *Client) RetryArticleCover(articleID int64, pageURL, expiredURL string, downloadErr error) ([]byte, string, error) {
-	if !errors.Is(downloadErr, errMediaSignatureExpired) {
+	if !errors.Is(downloadErr, ErrMediaSignatureExpired) {
 		return nil, "", downloadErr
 	}
 	expired, err := url.Parse(expiredURL)
@@ -32,7 +34,7 @@ func (c *Client) RetryArticleCover(articleID int64, pageURL, expiredURL string, 
 	defer cancel()
 	if preview := c.articlePageCover(ctx, pageURL); isUpdatedInstagramCover(preview, expired) {
 		body, contentType, err := c.DownloadBytes(preview)
-		if !errors.Is(err, errMediaSignatureExpired) {
+		if !errors.Is(err, ErrMediaSignatureExpired) {
 			return body, contentType, err
 		}
 	}

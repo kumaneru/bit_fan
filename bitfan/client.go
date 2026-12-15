@@ -339,7 +339,7 @@ func (c *Client) DownloadBytes(rawURL string) ([]byte, string, error) {
 			lastErr = fmt.Errorf("下载返回 %s：%s", resp.Status, truncate(string(body), 200))
 			if resp.StatusCode == http.StatusForbidden {
 				if strings.TrimSpace(string(body)) == "URL signature expired" {
-					return nil, "", errMediaSignatureExpired
+					return nil, "", ErrMediaSignatureExpired
 				}
 				// 预签名过期或被 WAF 拦，重试没有意义。
 				return nil, "", lastErr
@@ -391,6 +391,9 @@ func (c *Client) DownloadToFile(rawURL, dst string) (int64, string, string, erro
 			resp.Body.Close()
 			lastErr = fmt.Errorf("下载返回 %s：%s", resp.Status, truncate(string(body), 200))
 			if resp.StatusCode == http.StatusForbidden {
+				if strings.TrimSpace(string(body)) == "URL signature expired" {
+					return 0, "", "", ErrMediaSignatureExpired
+				}
 				// 预签名过期或被 WAF 拦，重试没有意义。
 				return 0, "", "", lastErr
 			}

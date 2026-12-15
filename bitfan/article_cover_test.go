@@ -82,7 +82,7 @@ func TestRetryArticleCover(t *testing.T) {
 				if !retried || err != nil || string(body) != "image" || contentType != "image/jpeg" {
 					t.Fatalf("refreshed cover: retried=%t, body=%q, type=%q, err=%v", retried, body, contentType, err)
 				}
-			} else if retried || err != errMediaSignatureExpired {
+			} else if retried || err != ErrMediaSignatureExpired {
 				t.Fatalf("expired cover: retried=%t, err=%v", retried, err)
 			}
 		})
