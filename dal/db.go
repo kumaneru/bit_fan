@@ -164,6 +164,14 @@ func MarkBroadcastDetailFetched(id int64) error {
 	}).Error
 }
 
+// MarkBroadcastReplayChecked 记下这次自动检查回放（刷新详情）的时间，
+// 用于 15 分钟退避，避免保活模式每轮都对同一场未上架回放的直播重复请求。
+func MarkBroadcastReplayChecked(id int64) error {
+	dbLock.Lock()
+	defer dbLock.Unlock()
+	return db.Model(&Broadcasting{}).Where("id = ?", id).Update("replay_checked_at", Now()).Error
+}
+
 // SaveBroadcastRecord 只更新本地录制结果字段。
 func SaveBroadcastRecord(id int64, path, method string, bytes int64, at int64) error {
 	dbLock.Lock()

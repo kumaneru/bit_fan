@@ -875,7 +875,7 @@ func (s *Syncer) syncBroadcastings(owner *dal.Owner) {
 		}
 		saved++
 		if s.Downloader != nil && s.Downloader.Enabled && b.Ended() && b.Authorized && (b.Archive == nil || b.Archive.ShowStatus || row.ArchiveStatus == "success") {
-			if _, err := s.DownloadReplay(context.Background(), row, owner); err != nil {
+			if _, err := s.DownloadReplayIfDue(context.Background(), row, owner); err != nil {
 				s.Downloader.Stats.Failed++
 				s.logf("[warn] 回放 %d: %v", b.ID, err)
 			}

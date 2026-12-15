@@ -232,6 +232,10 @@ type Broadcasting struct {
 	ReplayPath  string `gorm:"column:replay_path" json:"replay_path"`
 	ReplayBytes int64  `gorm:"column:replay_bytes" json:"replay_bytes"`
 	ReplayAt    int64  `gorm:"column:replay_at" json:"replay_at"`
+	// ReplayCheckedAt 是上一次自动检查「回放是否上架」（刷新详情）的时间。
+	// 回放通常在下播后十几分钟才出现，保活每 3 分钟一轮时不能每轮都刷详情，
+	// 同一场 15 分钟内最多查一次；手动 replay 命令不受它限制。
+	ReplayCheckedAt int64 `gorm:"column:replay_checked_at" json:"replay_checked_at"`
 	// CommentCount 是本地已抓到的评论数。
 	CommentCount int64 `gorm:"column:comment_count" json:"comment_count"`
 	// DetailFetched 表示这场直播已经完整抓过一次（详情 + 评论，评论 0 条也算），

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"bit_fan/bitfan"
 	"bit_fan/dal"
@@ -114,6 +115,27 @@ func ReplaySaved(row *dal.Broadcasting) bool {
 	}
 	f, e := os.Stat(row.ReplayPath)
 	return e == nil && f.Size() == row.ReplayBytes && looksLikeMedia(row.ReplayPath)
+}
+
+// ReplayCheckInterval 是自动检查「回放是否上架」的最小间隔。
+// 回放一般下播后十几分钟才出现，保活每 3 分钟一轮，不能每轮都刷详情
+// （一天几百次请求，容易被限流）。手动 replay 不走这个间隔。
+const ReplayCheckInterval = 15 * time.Minute
+
+// DownloadReplayIfDue 供同步自动补回放使用：同一场 15 分钟内已经查过就跳过，
+// 不刷新详情、不请求任何接口；到点或从没查过才真正去下载。
+func (s *Syncer) DownloadReplayIfDue(ctx context.Context, row *dal.Broadcasting, owner *dal.Owner) (bool, error) {
+	if ReplaySaved(row) {
+		return false, nil
+	}
+	if row.ReplayCheckedAt > 0 && dal.Now()-row.ReplayCheckedAt < int64(ReplayCheckInterval/time.Second) {
+		return false, nil
+	}
+	// 先落标记再请求：这次即使失败，也要等下一个 15 分钟再试，
+	// 否则 live 每轮都会对同一场没上架的直播重打一次。
+	_ = dal.MarkBroadcastReplayChecked(row.ID)
+	row.ReplayCheckedAt = dal.Now()
+	return s.DownloadReplay(ctx, row, owner)
 }
 
 func (s *Syncer) DownloadReplay(ctx context.Context, row *dal.Broadcasting, owner *dal.Owner) (bool, error) {

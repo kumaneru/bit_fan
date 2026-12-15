@@ -106,3 +106,27 @@ func TestRecordFileName(t *testing.T) {
 		t.Fatalf("回放文件名不符合规则: %s", got)
 	}
 }
+
+func TestReplayBackoff(t *testing.T) {
+	// Client 为 nil：退避期间只要真的去请求接口就会 panic，用来证明「跳过」是彻底的。
+	s := &Syncer{}
+	owner := &dal.Owner{}
+
+	// 14 分钟前查过：还没到 15 分钟，直接跳过。
+	row := &dal.Broadcasting{ID: 1, URLToken: "token", Subdomain: "sub", ReplayCheckedAt: dal.Now() - 14*60}
+	if ok, err := s.DownloadReplayIfDue(context.Background(), row, owner); ok || err != nil {
+		t.Fatalf("15 分钟内应跳过: ok=%v err=%v", ok, err)
+	}
+
+	// 已经下载好的回放：永久跳过，与退避无关。
+	dir := t.TempDir()
+	p := filepath.Join(dir, "x.mp4")
+	data := []byte("ftypisom0123456789")
+	if err := os.WriteFile(p, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	saved := &dal.Broadcasting{ID: 2, ReplayPath: p, ReplayBytes: int64(len(data))}
+	if ok, err := s.DownloadReplayIfDue(context.Background(), saved, owner); ok || err != nil {
+		t.Fatalf("已保存的回放应跳过: ok=%v err=%v", ok, err)
+	}
+}

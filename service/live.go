@@ -83,6 +83,7 @@ func SaveBroadcasting(b *bitfan.Broadcasting, ownerCode, subdomain string) (*dal
 		row.ReplayPath = old.ReplayPath
 		row.ReplayBytes = old.ReplayBytes
 		row.ReplayAt = old.ReplayAt
+		row.ReplayCheckedAt = old.ReplayCheckedAt
 		row.CommentCount = old.CommentCount
 		row.DetailFetched = old.DetailFetched
 		row.DetailFetchedAt = old.DetailFetchedAt
