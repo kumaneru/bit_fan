@@ -125,6 +125,33 @@ func defaultExtForKind(kind string) string {
 	}
 }
 
+// mediaRetryDelay 失败后多久再试：20s、40s、80s … 封顶 1 小时（attempts 从 1 起）。
+func mediaRetryDelay(attempts int) int64 {
+	if attempts < 1 {
+		attempts = 1
+	}
+	if attempts > 9 {
+		attempts = 9
+	}
+	sec := int64(20) << (attempts - 1)
+	if sec > 3600 {
+		sec = 3600
+	}
+	return sec
+}
+
+// saveFailure 记录下载失败并安排下次重试。
+// 同一 (url_key, sub_dir) 已有失败记录时沿用它的 attempts 累加，避免退避每次从头算。
+func (d *Downloader) saveFailure(record *dal.Media) {
+	prev := 0
+	if old, err := dal.FindMedia(record.URLKey, record.SubDir); err == nil && old != nil {
+		prev = old.Attempts
+	}
+	record.Attempts = prev + 1
+	record.NextTry = dal.Now() + mediaRetryDelay(record.Attempts)
+	_ = dal.SaveMedia(record)
+}
+
 // download 真正执行下载并落盘。
 func (d *Downloader) download(req MediaRequest, urlKey, subDir, fileName string) (string, error) {
 	if req.Kind == "movie" {
@@ -141,7 +168,7 @@ func (d *Downloader) download(req MediaRequest, urlKey, subDir, fileName string)
 			Kind: req.Kind, URLKey: urlKey, URL: req.URL, SubDir: subDir,
 			FileName: fileName, Error: err.Error(), MediaTime: req.Time.Format(time.RFC3339),
 		}
-		_ = dal.SaveMedia(record)
+		d.saveFailure(record)
 		return "", err
 	}
 
@@ -226,7 +253,7 @@ func (d *Downloader) downloadStream(req MediaRequest, urlKey, subDir, fileName s
 			Kind: req.Kind, URLKey: urlKey, URL: req.URL, SubDir: subDir,
 			FileName: fileName, Error: err.Error(), MediaTime: req.Time.Format(time.RFC3339),
 		}
-		_ = dal.SaveMedia(record)
+		d.saveFailure(record)
 		return "", err
 	}
 

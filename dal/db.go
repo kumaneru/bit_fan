@@ -357,6 +357,25 @@ func FindMedia(urlKey, subDir string) (*Media, error) {
 	return &out, nil
 }
 
+// FailedChatMediaDue 返回某聊天室到期（next_try <= now）可重试的失败聊天媒体记录。
+//
+// 只挑 source='chat'：記事封面/正文图会在下次同步文章时重新走 Save（封面还有签名刷新），
+// 不在这里重复处理。按 next_try 升序，先到期的先补。
+func FailedChatMediaDue(roomID int64, now int64, limit int) ([]Media, error) {
+	var out []Media
+	if limit <= 0 {
+		limit = 10
+	}
+	err := db.Table("media").
+		Select("media.*").
+		Joins("JOIN chat_contents ON chat_contents.id = media.source_id AND chat_contents.room_id = ?", roomID).
+		Where("media.source = ? AND media.error <> '' AND COALESCE(media.local_path, '') = '' AND media.next_try <= ?", "chat", now).
+		Order("media.next_try ASC").
+		Limit(limit).
+		Find(&out).Error
+	return out, err
+}
+
 // MediaBySource 按来源对象取媒体记录（如某篇記事的全部配图）。
 func MediaBySource(source string, sourceID int64) ([]Media, error) {
 	var out []Media

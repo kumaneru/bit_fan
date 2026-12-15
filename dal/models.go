@@ -185,6 +185,10 @@ type Media struct {
 	MediaTime     string `gorm:"column:media_time" json:"media_time"`
 	DownloadedAt  int64  `gorm:"column:downloaded_at" json:"downloaded_at"`
 	Error         string `gorm:"column:error" json:"error"`
+	// Attempts / NextTry 是失败重试状态：每次失败 attempts+1，next_try 之前不再重试
+	// （指数退避，20 秒起、封顶 1 小时）。下载成功后 SaveMedia 的 upsert 会把它们归零。
+	Attempts int   `gorm:"column:attempts;default:0" json:"attempts"`
+	NextTry  int64 `gorm:"column:next_try;index" json:"next_try"`
 }
 
 // TableName 指定表名。

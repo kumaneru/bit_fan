@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"bit_fan/bitfan"
@@ -392,6 +393,54 @@ func (s *Syncer) retryChatMediaExpired(owner *dal.Owner, room *dal.ChatRoom, req
 		return err2
 	}
 	return nil
+}
+
+// retryFailedChatMedia 重试本房间到期失败的聊天附件（图片/视频）。
+//
+// 失败记录的 next_try 由 Downloader 指数退避安排（见 mediaRetryDelay）；到点就在同步该房间时补下一次。
+// 只在本房间内重试（按 content_id 关联），每轮最多 10 条；成功一条不逐条提示，末尾给一行汇总。
+func (s *Syncer) retryFailedChatMedia(owner *dal.Owner, room *dal.ChatRoom) {
+	if s.Downloader == nil || !s.Downloader.Enabled {
+		return
+	}
+	rows, err := dal.FailedChatMediaDue(room.ID, dal.Now(), 10)
+	if err != nil || len(rows) == 0 {
+		return
+	}
+	fixed := 0
+	for _, m := range rows {
+		var cc dal.ChatContent
+		if err := dal.DB().Where("id = ?", m.SourceID).Take(&cc).Error; err != nil {
+			continue
+		}
+		t := utils.ParseTimeOr(cc.CreatedAt, time.Now())
+		kind := "image"
+		req := MediaRequest{
+			OwnerCode: owner.Code, OwnerDir: owner.DirName,
+			Source: "chat", SourceID: cc.ID, Kind: kind,
+			URL: cc.ImageURL, Time: t, SubDir: m.SubDir,
+			OwnerCopy: cc.OwnerFlag, OwnerCopyDir: config.Sync.OwnerImageDir,
+		}
+		if m.Kind == "movie" {
+			kind = "movie"
+			req.Kind = kind
+			req.URL = cc.VideoURL
+			req.OwnerCopyDir = config.Sync.OwnerVideoDir
+		}
+		if strings.TrimSpace(req.URL) == "" {
+			continue
+		}
+		if _, err := s.Downloader.Save(req); err != nil {
+			err = s.retryChatMediaExpired(owner, room, req, cc.ID, kind, err)
+			if err != nil {
+				continue
+			}
+		}
+		fixed++
+	}
+	if fixed > 0 {
+		s.logf("    补下之前失败的聊天媒体 %d 条", fixed)
+	}
 }
 
 // needVideoBackfill 判断该房间是否需要为历史视频记录补齐 video_url。

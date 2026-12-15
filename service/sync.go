@@ -760,6 +760,7 @@ func (s *Syncer) syncChatrooms(owner *dal.Owner) {
 			continue
 		}
 		s.Summary.NewContents += newCount
+		s.retryFailedChatMedia(owner, room)
 		s.backfillOwnerImages(owner, room)
 		minID, maxID, _ := dal.ContentIDRange(room.ID)
 		s.logf("    新增消息内容 %d 条，本地共 %d 条（content id %d ~ %d）",
