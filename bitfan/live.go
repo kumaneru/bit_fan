@@ -17,9 +17,8 @@ import (
 // 字段名在接口里有两套写法：下划线（upload_status / src_url）与驼峰（audioUrl），
 // 这里两套都解析，原始 JSON 另存一份。
 //
-// 视频型回放的标识字段（videoId / privacyHash / eventId）**没有解析**：
-// 截至 2026-12-08，关注的 3 个 fc 只出现过 RadioBroadcasting，
-// 这些字段从未在真实响应里出现过，等真的遇到视频型直播再补。
+// 视频型（AgoraBroadcasting）回放的媒体地址是 Vimeo 播放页（player.vimeo.com/video/...），
+// 接口直接放在 src_url 里，由 replay 走 yt-dlp 下载；不需要额外的 videoId 等字段。
 type BroadcastingArchive struct {
 	UploadStatus      string  `json:"upload_status"`
 	ShowStatus        bool    `json:"show_status"`

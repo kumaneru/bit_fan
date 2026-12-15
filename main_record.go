@@ -86,6 +86,15 @@ func recordTarget(ctx context.Context, gf globalFlags, t onAirTarget, directOnly
 	if !t.B.Authorized {
 		fmt.Println("[warn] 当前账号未授权这场直播，可能录不到内容")
 	}
+	// 录制期间有新评论或录制结束时刷新该场直播页面（评论页 / 列表页的汇总）。
+	refresh := func() {
+		if err := service.RefreshLivePage(t.OwnerCode, config.MediaRoot(), func(format string, args ...any) {
+			fmt.Printf(format+"\n", args...)
+		}); err != nil {
+			fmt.Printf("[warn] 刷新直播页面失败: %v\n", err)
+		}
+	}
+	defer refresh()
 	return service.RecordLive(ctx, service.RecordOptions{
 		Client:        client,
 		Broadcasting:  t.B,
@@ -97,6 +106,7 @@ func recordTarget(ctx context.Context, gf globalFlags, t onAirTarget, directOnly
 		BrowserPath:   browserPath,
 		ReplayWait:    replayWait,
 		KeepRecording: keepRecording,
+		OnComments:    refresh,
 		Log:           func(format string, args ...any) { fmt.Printf(format+"\n", args...) },
 	})
 }
@@ -139,7 +149,7 @@ func cmdRecord(args []string, gf globalFlags) error {
 	}
 	if len(targets) == 0 {
 		fmt.Println("当前没有正在直播的直播。")
-		fmt.Println("提示: 下播后如果站点提供回放，可等回放生成后再用 bit_fan record --direct 抓取。")
+		fmt.Println("提示: 下播后如果站点提供回放，先用同步刷新详情，再用 bit_fan replay --list 查看、bit_fan replay ID/--all 补下载。")
 		return nil
 	}
 

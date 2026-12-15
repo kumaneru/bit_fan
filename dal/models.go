@@ -214,8 +214,8 @@ type Broadcasting struct {
 	Tippable               bool   `gorm:"column:tippable" json:"tippable"`
 	// Archive* 保存回放信息。
 	//
-	// 旧的 archive_video_id 列（视频型回放的 Vimeo 标识）已不再读写：
-	// 截至 2026-12-08 只观察到 RadioBroadcasting，视频型没有任何真实场次可验证。
+	// 旧的 archive_video_id 列（视频型回放的视频标识）已不再读写：
+	// 视频型（AgoraBroadcasting）回放的实际地址是 Vimeo 播放页 URL，存在 archive_src_url。
 	// 老数据库里的这一列会被 AutoMigrate 保留（gorm 不删列），不影响读写。
 	ArchiveStatus string `gorm:"column:archive_status" json:"archive_status"`
 	ArchiveAudio  string `gorm:"column:archive_audio" json:"archive_audio"`

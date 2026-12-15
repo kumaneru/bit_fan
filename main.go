@@ -279,14 +279,17 @@ func printUsage() {
                           --interval 是「同步间隔」，与开播检测无关；
                           开播检测是独立轮询，默认 5 秒（--poll），检测到开播立即开始录制
   replay ID | --all | --list  补下载指定场次、全部回放或仅查看列表
-  record [--direct] [--browser PATH]
+  record [--direct] [--browser PATH] [--max-duration DUR] [--replay-wait DUR] [--keep-recording]
                           立即录制当前正在直播的直播（同时抓评论与打赏）
                           --direct 只用不依赖浏览器的方式（回放直链），失败即报错
+                          --max-duration 默认不限制（录到下播或 Ctrl+C）；--replay-wait 默认 15 分钟
+                          --keep-recording 补抓到完整回放后仍保留直播期间的录制
 
 录制说明:
   直播中 · Agora WebRTC 实时流 → 用本机 Edge / Chrome 无头模式录制（自动查找，无需安装依赖）
+                                 电台场次录音频（m4a），视频场次同时录音视频（webm）
   已下播 · 有回放              → 回放直链直接下载（失败自动重取新签名重试，可断点续传）
-  视频型直播（Vimeo / HLS）    → 暂未实现：至今只观察到电台型，等真的遇到再补
+                                 视频型回放的 Vimeo 播放页走 yt-dlp + ffmpeg 合并 mp4
   录制文件: <media_dir>/<fc 名>/live/yyyyMMdd_HHmmss_<标题>.<扩展名>
   评论与打赏: 录制期间同步抓取，存库并导出到同一目录的网页
 

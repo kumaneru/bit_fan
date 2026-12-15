@@ -209,7 +209,9 @@ type RecordOptions struct {
 	// 默认 false：回放是整场，直播录制只覆盖「检测到开播之后」的部分，内容重叠且更残缺，
 	// 回放到手后就把录制删掉；回放拿不到时录制一定会保留。
 	KeepRecording bool
-	Log           func(format string, args ...any)
+	// OnComments 在有新评论落库后调用（录制期间每 25 秒抓一次评论，有新评论就刷新直播页面）。
+	OnComments func()
+	Log        func(format string, args ...any)
 }
 
 // RecordOutcome 是一次录制的结果。
@@ -238,6 +240,8 @@ func RecordLive(ctx context.Context, opts RecordOptions) (*RecordOutcome, error)
 	}
 
 	// 录制期间同步抓评论（直播中评论会不断新增）。
+	commentCtx, stopComments := context.WithCancel(ctx)
+	defer stopComments()
 	commentDone := make(chan struct{})
 	if b.URLToken != "" && opts.Subdomain != "" {
 		go func() {
@@ -245,12 +249,15 @@ func RecordLive(ctx context.Context, opts RecordOptions) (*RecordOutcome, error)
 			ticker := time.NewTicker(25 * time.Second)
 			defer ticker.Stop()
 			for {
-				if _, err := SyncComments(opts.Client, opts.Subdomain, b.URLToken,
-					b.ID, opts.OwnerCode, 0, logf); err != nil {
+				n, err := SyncComments(opts.Client, opts.Subdomain, b.URLToken,
+					b.ID, opts.OwnerCode, 0, logf)
+				if err != nil {
 					logf("[warn] 抓取直播评论失败: %v", err)
+				} else if n > 0 && opts.OnComments != nil {
+					opts.OnComments()
 				}
 				select {
-				case <-ctx.Done():
+				case <-commentCtx.Done():
 					return
 				case <-ticker.C:
 				}
@@ -326,10 +333,13 @@ func RecordLive(ctx context.Context, opts RecordOptions) (*RecordOutcome, error)
 
 	// 收尾前把评论再抓一遍（下播后接口会返回完整列表）。
 	if b.URLToken != "" && opts.Subdomain != "" {
-		if _, cerr := SyncComments(opts.Client, opts.Subdomain, b.URLToken, b.ID, opts.OwnerCode, 0, logf); cerr != nil {
+		if n, cerr := SyncComments(opts.Client, opts.Subdomain, b.URLToken, b.ID, opts.OwnerCode, 0, logf); cerr != nil {
 			logf("[warn] 收尾抓取直播评论失败: %v", cerr)
+		} else if n > 0 && opts.OnComments != nil {
+			opts.OnComments()
 		}
 	}
+	stopComments()
 	select {
 	case <-commentDone:
 	case <-time.After(5 * time.Second):
@@ -540,6 +550,20 @@ const liveCSS = `
 @media (prefers-color-scheme:dark){.live-head{background:#161b22;border-color:#30363d}.live-head .st{background:#12261e;color:#3fb950}.live-head .st.off{background:#21262d;color:#9198a1}.cm{border-bottom-color:#21262d}.cm .tip{background:#2d2610;color:#e3b341}.cm.own{background:#161b22}.cm .tm,.empty{color:#9198a1}.rec{color:#3fb950}}
 `
 
+// RefreshLivePage 重新生成指定站点的直播列表与评论页。
+// 供录制流程在没有完整 Syncer（只有媒体目录）时刷新页面用。
+func RefreshLivePage(ownerCode, root string, logf func(string, ...any)) error {
+	owner, err := dal.GetOwner(ownerCode)
+	if err != nil {
+		return err
+	}
+	if owner == nil {
+		return fmt.Errorf("找不到站点 %s", ownerCode)
+	}
+	s := &Syncer{Downloader: &Downloader{Root: root}, Log: logf}
+	return s.ExportLive(owner)
+}
+
 // ExportLive 生成某 fc 的直播页面：直播列表 + 每场直播的评论/打赏页。
 func (s *Syncer) ExportLive(owner *dal.Owner) error {
 	if s.Downloader == nil {
@@ -723,8 +747,10 @@ func liveTypeLabel(t string) string {
 	switch t {
 	case "RadioBroadcasting":
 		return "电台"
-	case "VimeoBroadcasting", "AgoraBroadcasting", "AgoraMediaGatewayBroadcasting":
-		// 这几种类型至今没有真实场次，只按接口给的类型名原样展示。
+	case "AgoraBroadcasting":
+		return "视频"
+	case "VimeoBroadcasting", "AgoraMediaGatewayBroadcasting":
+		// 目前视频型观察到的是 AgoraBroadcasting；其余少见类型原样展示。
 		return t
 	case "":
 		return "未知类型"

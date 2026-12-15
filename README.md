@@ -43,11 +43,12 @@ bitfan.id 的离线同步工具：登录一次即可长期使用，把关注的 
 | 命令 | 说明 |
 |---|---|
 | （无参数 / 双击 exe） | 按 `config.yaml` 的 `live`：只同步一次，或进入保活监控 |
-| `live [--interval 3m]` | 保活监控：循环同步 + 续期登录态，`Ctrl+C` 退出（显式执行时总是保活）；检测到开播自动录制 |
-| `record [--direct] [--max-duration 30s] [--replay-wait 15m]` | 立即录制当前正在直播的直播，同时抓评论与打赏 |
+| `live [--interval 3m] [--poll 5s]` | 保活监控：循环同步 + 续期登录态，`Ctrl+C` 退出（显式执行时总是保活）；检测到开播自动录制 |
+| `record [--direct] [--browser PATH] [--max-duration DUR] [--replay-wait DUR] [--keep-recording]` | 立即录制当前正在直播的直播，同时抓评论与打赏；`--max-duration` 默认不限制（录到下播或 `Ctrl+C`），`--replay-wait` 默认 15 分钟 |
 | `replay ID` / `replay --all` / `replay --list` | 补下载回放：指定场次 / 本地全部场次 / 只看状态（不抓記事与聊天） |
 | `login [--email --password --save]` | 登录一次，保存会话 |
-| `status [--offline]` | 登录状态、代理、默认模式、数据库与媒体目录概况 |
+| `status [--offline]` | 登录状态、代理、默认模式、数据库与媒体目录概况（`--offline` 只读本地配置/会话，不打印数据库表统计） |
+| `search [--room ID] [--limit N] 关键字` | 离线搜索本地聊天记录（正文 / 昵称，跨聊天室按时间倒序） |
 | `logout` | 清除本地会话（不动 `config.yaml` 的账号密码） |
 
 全局参数（写在子命令**前面**）：
@@ -62,6 +63,7 @@ bitfan.id 的离线同步工具：登录一次即可长期使用，把关注的 
 | `--interval 1m` | 保活间隔，配合 `--live` 使用；非保活路径传它会报错 |
 | `--no-record` | 关闭自动录制（保活监控时不再自动录开播） |
 | `--browser PATH` | 指定录制用的浏览器可执行文件（默认自动查找 Edge / Chrome） |
+| `--set-groupchats` | 只管理聊天室拉取设置（`[x]` 拉取 / `[ ]` 不拉取），不抓消息与記事 |
 | `--debug` | 打印请求与 SQL 日志 |
 
 ## 配置（config.yaml）
@@ -71,7 +73,7 @@ bitfan.id 的离线同步工具：登录一次即可长期使用，把关注的 
 ```yaml
 email: ""                          # 可留空；留空则没登录时交互询问
 password: ""
-proxy: http://127.0.0.1:7897       # 境外代理；也可写 none / 0 强制直连
+proxy: http://127.0.0.1:7897       # 境外代理；也可写 none / 0 跳过显式代理（仍遵循系统 HTTP(S)_PROXY）
 media_dir: ./                      # 媒体根目录，默认即 bit_fan 文件夹本身
 live: false                        # 双击 exe 时是否进入保活监控；false = 只同步一次
 ```
@@ -113,18 +115,18 @@ live: false                        # 双击 exe 时是否进入保活监控；fa
 
 | 直播类型 | 录制方式 |
 |---|---|
-| 直播中 · Agora WebRTC（电台 `RadioBroadcasting` 等） | 用本机 **Edge / Chrome 无头模式**录制：注入登录 cookie，抓远端音视频轨，浏览器内编码，再由程序按 192 KiB 分块主动取回。视频场次录成 `webm`（VP8 + Opus），纯音频场次录成 `m4a`（AAC）。录完若本机有 ffmpeg，会无损重封装一次补上时长（否则进度条拖不动，但不影响播放） |
-| 已下播 · 有回放 | 回放直链直接下载（失败自动重取新签名重试、可断点续传），**不依赖浏览器** |
-| 视频型直播（Vimeo / HLS） | 直播中的流**还录不了**；已下播、回放上架的 Vimeo 场次可以下（`replay`，走 yt-dlp） |
+| 直播中 · Agora WebRTC（电台 `RadioBroadcasting` / 视频型 `AgoraBroadcasting`） | 用本机 **Edge / Chrome 无头模式**录制：注入登录 cookie，抓远端音视频轨，浏览器内编码，再由程序按 192 KiB 分块主动取回。视频场次录成 `webm`（VP8 + Opus），录完若本机有 ffmpeg 会无损重封装一次补上时长（否则进度条拖不动，但不影响播放）；纯音频场次录成 `m4a`（AAC），不做重封装 |
+| 已下播 · 有回放（电台型） | 回放直链直接下载（失败自动重取新签名重试、可断点续传），**不依赖浏览器** |
+| 已下播 · 有回放（视频型） | 回放地址是 Vimeo 播放页，走 `yt-dlp` + `ffmpeg` 合并成 mp4（`replay` 同样适用） |
 
 - 录制文件：`media_dir/<fc 名>/live/yyyyMMdd_HHmmss_<直播标题>.<扩展名>`
   （时间精确到秒，同标题的不同场次不会撞名；同一场重复跑会覆盖自己）
-- **评论与打赏**：录制期间每 25 秒抓一次，落库并导出到
-  `live/yyyyMMdd_HHmmss_<直播标题>.html`（打赏带金额标记，列表页有汇总）
+- **评论与打赏**：录制期间每 25 秒抓一次，落库；有新评论时刷新 `live/yyyyMMdd_HHmmss_<直播标题>.html`
+  （打赏带金额标记，列表页有汇总），录制结束时也会再刷新一次
 - **不能回溯**：Agora 直播流没有回放缓冲，录制只能覆盖「开始录之后」的部分。
-  因此下播后会自动再查一次回放，可用就整段补抓（`--replay-wait` 控制等待时长，默认 15 分钟）。
+  因此下播后会自动再查一次回放，可用就整段补抓（`record --replay-wait` 控制等待时长，默认 15 分钟）。
   **回放补抓成功后会删掉直播那段录制**（内容重叠且更残缺）；回放拿不到时录制一定保留。
-  想两者都留加 `--keep-recording`。
+  想两者都留加 `record --keep-recording`；`live` 自动录制固定按默认 15 分钟等待，且不支持保留录制。
 - 录制期间不要关闭终端；`Ctrl+C` 会优雅收尾（等浏览器吐完最后一块再落盘）。
 - 收尾时会自检一遍：分段序号有跳变、丢段或解码失败都会打印出来，便于判断文件是否完整。
 - 浏览器录制链路可用 `BITFAN_RECORD_E2E=1 go test ./recorder -run TestRecordPageTransport -v`
@@ -137,7 +139,8 @@ live: false                        # 双击 exe 时是否进入保活监控；fa
   回放还没上架的场次会在后续同步里再查（详情接口每次给新签名），同一场 15 分钟内最多查一次。
 - 手动补：`bit_fan replay 65740` 单场，`bit_fan replay --all` 本地全部，`bit_fan replay --list` 只看状态。
 - 视频回放走 `yt-dlp` + `ffmpeg`（Vimeo 只有分轨流，必须合并成 mp4），音频回放用内置下载器；
-  落盘前用 `ffprobe` 检查音轨 / 视频轨，通过才登记数据库。没装这套工具时只会跳过视频回放，同步照常。
+  所有回放落盘前都用 `ffprobe` 检查音轨 / 视频轨，通过才登记数据库。
+  缺 `ffprobe` 时会跳过全部回放；装了 `ffmpeg` / `ffprobe` 但缺 `yt-dlp` 时只跳过视频回放，同步照常。
 - 回放文件名：`yyyyMMdd_HHmmss_<标题>_replay.<扩展名>`，与直播期间的录制（同前缀、无 `_replay`）区分。
 
 ## 产物：离线网页
@@ -171,7 +174,7 @@ bit_fan/                          ← media_dir 默认就是这里
 **記事页面**
 
 - 编号按发布时间从旧到新递增（最旧 `001`），新記事只会往后加号，旧文件编号不变。
-- 页尾「上一篇 / 下一篇」与原网页翻页一致，每个分类各自一条时间线，链接指向本地页面。
+- 页尾「上一篇 / 下一篇」与原网页真实翻页链接一致（可跨分类混排，是一条时间线），链接指向本地页面。
 - 需要更高会员等级才能看的記事带醒目提醒（`⚠ 需要 <会员等级名>`），
   列表页顶部也会汇总「⚠ N 篇需要更高会员等级」；这类記事只保留标题与封面，
   正文与配图要在会员等级够之后重新同步才会补上。
@@ -182,8 +185,9 @@ bit_fan/                          ← media_dir 默认就是这里
   `[ ]` = 不拉取（只保留房间名等元数据，不请求消息）。空格切换、`a` / `n` 全部拉取 / 全部不拉取，
   **必须回车确认**（Esc 不会退出，避免误触丢掉刚做的选择）。保活监控只在首轮询问，
   后台运行时不会停下来等人输入。
-- 随时可以改：`bit_fan --set-groupchats` 不抓取任何内容，只列出各 fc 的聊天室当前设置，
-  同样用方向键切换、回车保存。把 `[ ]` 改回 `[x]` 之后，下次同步会从该房间的断点继续往下抓。
+- 随时可以改：`bit_fan --set-groupchats` 不抓消息与記事，只管理各 fc 的聊天室拉取设置
+  （本地没有某站点聊天室记录时会先拉一次聊天室列表元数据）；同样用方向键切换、回车保存。
+  把 `[ ]` 改回 `[x]` 之后，下次同步会从该房间的断点继续往下抓。
 
 **聊天预览页**
 
@@ -224,6 +228,9 @@ bit_fan/                          ← media_dir 默认就是这里
 3. `config.yaml` 的 `proxy:`
 4. 系统 `HTTPS_PROXY` / `HTTP_PROXY`（都没有则直连）
 
+写 `none` / `0` 或留空表示不使用 `config.yaml` 的代理；若系统设置了 `HTTP_PROXY` / `HTTPS_PROXY`，
+仍会按第 4 条走系统代理。要彻底直连需同时清掉这些环境变量。
+
 ## 构建与分发
 
 ```bash
@@ -234,7 +241,7 @@ go build -o bit_fan.exe .
 Windows / Linux / macOS 三份产物并自动创建 GitHub Release，直接到 Releases 页下载即可。
 发布说明由 CI 用 `上一个 tag..本 tag` 的提交列表生成（带 commit 短哈希），末尾附完整对比链接。
 
-**分发时只发 `bit_fan.exe` 即可**（单文件约 17 MB，HTML 模板都在代码里），
+**分发时只发 `bit_fan.exe` 即可**（HTML 模板都在代码里），
 对方放到一个可写文件夹里首次运行会自动生成 `config.yaml`、`session.json`、`bit_fan.db`。
 
 注意**不要**连同以下文件一起发出去：
@@ -242,6 +249,7 @@ Windows / Linux / macOS 三份产物并自动创建 GitHub Release，直接到 R
 - `session.json`（等同对方拿到你的账号）、`config.yaml`（可能存了账号密码）
 - `bit_fan.db` 与各 fc 媒体目录（你的个人数据）
 
-另外两点：此 exe 为 Windows 版，macOS / Linux 需拿源码重新编译（`console_other.go` 已备好）；
+另外：本地按上面命令构建的是 Windows 版；官方 Release 同时提供 Linux / macOS（darwin arm64）
+预编译产物，其他平台或架构需拿源码重新编译（`console_other.go` 已备好）。
 **記事正文里的 Vimeo 视频**需要本机装有 `yt-dlp` 与 `ffmpeg`，缺失时只跳过视频下载
 （正文与图片不受影响，离线页保留在线 iframe）。

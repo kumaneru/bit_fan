@@ -3,7 +3,10 @@ package service
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"bit_fan/dal"
 )
 
 func writeFile(t *testing.T, p string, data []byte) string {
@@ -76,5 +79,62 @@ func TestDropLiveRecordingKeepsFileWhenReplayBad(t *testing.T) {
 	dropLiveRecording(0, rec, html, func(string, ...any) {})
 	if _, err := os.Stat(rec); err != nil {
 		t.Fatalf("回放不可靠时录制不应被删除: %v", err)
+	}
+}
+
+// TestRefreshLivePage 确认录制流程能只凭媒体目录刷新直播列表与评论页。
+func TestRefreshLivePage(t *testing.T) {
+	dbDir := t.TempDir()
+	if err := dal.Init(filepath.Join(dbDir, "t.db")); err != nil {
+		t.Fatalf("dal.Init: %v", err)
+	}
+	defer func() { _ = dal.Close() }()
+
+	if err := dal.SaveOwner(&dal.Owner{Code: "o", Name: "测试FC", DirName: "fc"}); err != nil {
+		t.Fatalf("SaveOwner: %v", err)
+	}
+	if err := dal.SaveBroadcasting(&dal.Broadcasting{
+		ID: 1, OwnerCode: "o", Title: "测试直播", Type: "AgoraBroadcasting",
+		Status: "on_air", ActualStartDatetime: "2026-12-15T10:00:00+09:00",
+	}); err != nil {
+		t.Fatalf("SaveBroadcasting: %v", err)
+	}
+	if err := dal.SaveBroadcastComments([]dal.BroadcastComment{
+		{ID: 1, BroadcastingID: 1, OwnerCode: "o", Nickname: "甲", Body: "测试评论内容"},
+	}); err != nil {
+		t.Fatalf("SaveBroadcastComments: %v", err)
+	}
+
+	root := t.TempDir()
+	if err := RefreshLivePage("o", root, nil); err != nil {
+		t.Fatalf("RefreshLivePage: %v", err)
+	}
+	liveDir := filepath.Join(root, "fc", "live")
+	idx, err := os.ReadFile(filepath.Join(liveDir, "index.html"))
+	if err != nil {
+		t.Fatalf("读取直播列表页失败: %v", err)
+	}
+	if !strings.Contains(string(idx), "测试直播") || !strings.Contains(string(idx), "视频") {
+		t.Fatalf("直播列表页内容不符: %s", idx)
+	}
+	pages, err := filepath.Glob(filepath.Join(liveDir, "*.html"))
+	if err != nil {
+		t.Fatalf("列出直播页面失败: %v", err)
+	}
+	foundComment := false
+	for _, pg := range pages {
+		if filepath.Base(pg) == "index.html" {
+			continue
+		}
+		data, err := os.ReadFile(pg)
+		if err != nil {
+			t.Fatalf("读取评论页失败: %v", err)
+		}
+		if strings.Contains(string(data), "测试评论内容") {
+			foundComment = true
+		}
+	}
+	if !foundComment {
+		t.Fatal("评论页里没有刚抓到的评论")
 	}
 }
