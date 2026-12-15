@@ -213,13 +213,45 @@ func (c *Config) normalize() {
 	}
 }
 
+// writePrivateFile 原子写入含敏感信息的文件（权限 0600）：先写同目录临时文件再改名。
+// 进程中断/磁盘写满时不会留下半截 JSON（损坏的 session.json 会导致要重新登录），
+// 也不会让 config.yaml 变成空文件。
+func writePrivateFile(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	// 临时文件名带随机串：并发保存（多个请求同时续 cookie）也不会互相覆盖临时文件。
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	// Windows 上 Chmod 只影响只读位（0600 仍是可写）；失败也不影响文件可用。
+	_ = os.Chmod(tmp, perm)
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
 // Save 写回配置文件。
 func Save() error {
 	data, err := yaml.Marshal(&Conf)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(ConfigPath, data, 0o600)
+	return writePrivateFile(ConfigPath, data, 0o600)
 }
 
 // ApplyOverrides 应用命令行覆盖项（只影响本次运行，不写回文件）。
@@ -325,7 +357,7 @@ func SaveSession() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(SessionPath, data, 0o600)
+	return writePrivateFile(SessionPath, data, 0o600)
 }
 
 // ClearSession 清空并删除会话文件。
