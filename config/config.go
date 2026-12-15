@@ -114,6 +114,12 @@ type Config struct {
 	//   true  → 进入保活监控，循环同步并续期登录态。
 	// 命令行 --live / --no-live 可临时覆盖；显式执行 bit_fan live 总是保活。
 	Live bool `yaml:"live"`
+
+	// OwnerOnly 为 true 时聊天室只保存 fc 主（owner_flag=true）的发言及其图片/视频，
+	// 其他成员的发言、图片、视频不落库也不下载；聊天室翻页游标照常推进。
+	// 只影响之后的同步，已有的其他成员记录不会被删除。
+	// 命令行 --owner-only / --no-owner-only 可临时覆盖，--save 可写回。
+	OwnerOnly bool `yaml:"owner_only"`
 }
 
 // Session 是登录后落盘的会话状态。
@@ -136,6 +142,8 @@ type Overrides struct {
 	MediaDir string
 	// Live 为 nil 表示不覆盖；非 nil 时覆盖 config.yaml 的 live。
 	Live *bool
+	// OwnerOnly 为 nil 表示不覆盖；非 nil 时覆盖 config.yaml 的 owner_only。
+	OwnerOnly *bool
 }
 
 var (
@@ -265,6 +273,14 @@ func LiveMode() bool {
 		return *applied.Live
 	}
 	return Conf.Live
+}
+
+// OwnerOnlyMode 返回本次运行是否只保存 fc 主的聊天发言与图片视频。
+func OwnerOnlyMode() bool {
+	if applied.OwnerOnly != nil {
+		return *applied.OwnerOnly
+	}
+	return Conf.OwnerOnly
 }
 
 // ProxyURL 返回最终生效的代理地址；为空表示直连（或遵循系统环境变量）。

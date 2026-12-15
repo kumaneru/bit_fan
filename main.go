@@ -52,6 +52,8 @@ type globalFlags struct {
 	debug      bool
 	// live 为 nil 表示不覆盖 config.yaml 的 live；非 nil 时本次运行覆盖。
 	live *bool
+	// ownerOnly 为 nil 表示不覆盖 config.yaml 的 owner_only；非 nil 时本次运行覆盖。
+	ownerOnly *bool
 	// interval 只在保活监控时生效，0 表示用默认值。
 	interval time.Duration
 	// noRecord 关闭自动录制（保活监控时不再自动录开播）。
@@ -60,6 +62,8 @@ type globalFlags struct {
 	browser string
 	// chats 表示只管理聊天室拉取设置：不抓取内容，列出表格并交互切换。
 	chats bool
+	// cleanNonOwner 表示清理本地已有的非 fc 主聊天记录与对应媒体。
+	cleanNonOwner bool
 	// save 表示把本次的 --live / --no-live 写回 config.yaml，之后不带参数启动也照它来。
 	save bool
 }
@@ -108,6 +112,14 @@ func run(args []string) error {
 			v := false
 			gf.live = &v
 			args = args[1:]
+		case "--owner-only", "-owner-only":
+			v := true
+			gf.ownerOnly = &v
+			args = args[1:]
+		case "--no-owner-only", "-no-owner-only":
+			v := false
+			gf.ownerOnly = &v
+			args = args[1:]
 		case "--no-record", "-no-record":
 			gf.noRecord = true
 			args = args[1:]
@@ -116,6 +128,9 @@ func run(args []string) error {
 			args = args[1:]
 		case "--set-groupchats", "-set-groupchats":
 			gf.chats = true
+			args = args[1:]
+		case "--clean-non-owner", "-clean-non-owner":
+			gf.cleanNonOwner = true
 			args = args[1:]
 		case "--browser":
 			if len(args) < 2 {
@@ -136,27 +151,54 @@ func run(args []string) error {
 	}
 
 	// 第一次运行（config.yaml 刚生成）：先问代理，登录与同步都要用到。
-	if len(args) == 0 || (len(args) > 0 && args[0] != "help" && args[0] != "logout") {
+	if (len(args) == 0 || (len(args) > 0 && args[0] != "help" && args[0] != "logout")) && !gf.cleanNonOwner {
 		firstRunProxy(gf)
 	}
 
-	// --save：把本次的 --live / --no-live 写进 config.yaml（默认只是本次生效，不写回）。
+	// --save：把本次的 --live / --no-live 或 --owner-only / --no-owner-only 写进 config.yaml
+	// （默认只是本次生效，不写回）。
 	if gf.save {
-		if gf.live == nil {
-			return errors.New("--save 需要配合 --live 或 --no-live 使用（把本次选择写进 config.yaml）")
+		if gf.live == nil && gf.ownerOnly == nil {
+			return errors.New("--save 需要配合 --live/--no-live 或 --owner-only/--no-owner-only 使用（把本次选择写进 config.yaml）")
 		}
-		config.Conf.Live = *gf.live
+		var saved []string
+		if gf.live != nil {
+			config.Conf.Live = *gf.live
+			saved = append(saved, fmt.Sprintf("live: %v", *gf.live))
+		}
+		if gf.ownerOnly != nil {
+			config.Conf.OwnerOnly = *gf.ownerOnly
+			saved = append(saved, fmt.Sprintf("owner_only: %v", *gf.ownerOnly))
+		}
 		if err := config.Save(); err != nil {
 			return fmt.Errorf("写回 config.yaml 失败: %v", err)
 		}
-		fmt.Printf("已写入 %s：live: %v（之后不带参数启动也按它来）\n", config.ConfigPath, *gf.live)
-	} else if gf.live != nil {
-		// 明确提示：--live / --no-live 只是本次的开关。
-		what := "保活监控"
-		if !*gf.live {
-			what = "只同步一次"
+		fmt.Printf("已写入 %s：%s（之后不带参数启动也按它来）\n", config.ConfigPath, strings.Join(saved, "，"))
+	} else {
+		// 明确提示：这些开关只是本次的，不写回 config.yaml。
+		if gf.live != nil {
+			what := "保活监控"
+			if !*gf.live {
+				what = "只同步一次"
+			}
+			fmt.Printf("提示: 本次按%s运行（--live/--no-live 只在本次生效，不写回 config.yaml；要长期如此请加 --save）\n", what)
 		}
-		fmt.Printf("提示: 本次按%s运行（--live/--no-live 只在本次生效，不写回 config.yaml；要长期如此请加 --save）\n", what)
+		if gf.ownerOnly != nil {
+			what := "只保存 fc 主发言与媒体"
+			if !*gf.ownerOnly {
+				what = "保存全部成员发言与媒体"
+			}
+			fmt.Printf("提示: 本次%s运行（--owner-only/--no-owner-only 只在本次生效，不写回 config.yaml；要长期如此请加 --save）\n", what)
+		}
+	}
+
+	// --clean-non-owner：清理本地已有的非 fc 主聊天记录（纯本地操作，不需要登录）。
+	if gf.cleanNonOwner {
+		if err := initDB(); err != nil {
+			return err
+		}
+		defer dal.Close()
+		return cmdCleanNonOwner(gf)
 	}
 
 	// --interval 只有保活监控才用得上；非保活路径直接报错，免得被静默忽略。
@@ -233,7 +275,7 @@ func bootstrap(gf globalFlags) error {
 		return err
 	}
 	config.ApplyOverrides(config.Overrides{
-		Proxy: gf.proxy, MediaDir: gf.mediaDir, Live: gf.live,
+		Proxy: gf.proxy, MediaDir: gf.mediaDir, Live: gf.live, OwnerOnly: gf.ownerOnly,
 	})
 	if err := config.LoadSession(); err != nil {
 		return err
@@ -259,13 +301,16 @@ func printUsage() {
   --debug           打印请求与 SQL 日志
   --live            本次运行强制保活监控（只在本次生效，不写回 config.yaml）
   --no-live         本次运行强制只同步一次（只在本次生效）
-  --save            把本次的 --live / --no-live 写进 config.yaml，
+  --owner-only      本次只保存 fc 主的聊天发言与图片视频（只在本次生效，不写回）
+  --no-owner-only   本次保存全部成员的聊天发言与图片视频（只在本次生效）
+  --save            把本次的 --live / --no-live / --owner-only / --no-owner-only 写进 config.yaml，
                     之后不带参数启动（含双击 exe）就按它来
   --interval DUR    保活监控的同步间隔，例如 1m / 30s（默认 3m，仅保活时有效）
   --no-record       关闭自动录制（保活监控时不再自动录开播）
   --browser PATH    指定录制用的浏览器可执行文件（默认自动查找 Edge / Chrome）
   --set-groupchats  只管理聊天室的拉取设置：不抓取任何内容，列出各 FC 的聊天室
                     （[x] = 拉取，[ ] = 不拉取），方向键 + 空格切换，回车保存
+  --clean-non-owner 清理本地已有的非 fc 主聊天记录与对应图片/视频文件（执行前确认）
 
 命令:
   login             登录一次（账号密码），登录态写入 session.json 长期复用
@@ -567,6 +612,11 @@ func cmdStatus(args []string, gf globalFlags) error {
 	} else {
 		fmt.Println("默认模式: 只同步一次（无参数启动时同步完就结束）")
 	}
+	if config.OwnerOnlyMode() {
+		fmt.Println("聊天保存范围: 只保存 fc 主（owner_flag=true）的发言与图片/视频")
+	} else {
+		fmt.Println("聊天保存范围: 全部成员的发言与图片/视频")
+	}
 
 	if config.HasSession() {
 		fmt.Println("长期凭证: 已有 (_bitfan_session)")
@@ -670,6 +720,7 @@ func runSync(gf globalFlags) error {
 		return err
 	}
 	defer dal.Close()
+	maybeOfferOwnerOnlyCleanup()
 	if stdinIsConsole() {
 		// 第一次见到某站点的聊天室时，列出来让用户选：[x] = 拉取，[ ] = 不拉取。
 		// 保活模式（cmdLive）不设置它，免得挂在后台等人输入。
@@ -765,6 +816,7 @@ func cmdLive(args []string, gf globalFlags) error {
 		return err
 	}
 	defer dal.Close()
+	maybeOfferOwnerOnlyCleanup()
 
 	rec := newAutoRecorder(gf)
 	defer rec.Close()

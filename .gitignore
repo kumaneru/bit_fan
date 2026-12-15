@@ -24,6 +24,8 @@
 !/main_search.go
 !/main_chats.go
 !/main_chats_test.go
+!/main_clean.go
+!/main_clean_test.go
 !/console_windows.go
 !/console_other.go
 !/go.mod
