@@ -50,6 +50,9 @@ func Init(path string) error {
 	if err := db.AutoMigrate(AllModels()...); err != nil {
 		return fmt.Errorf("迁移表结构失败: %v", err)
 	}
+	if err := initStatsAcceleration(); err != nil {
+		return fmt.Errorf("初始化增量统计失败: %v", err)
+	}
 	return nil
 }
 
@@ -313,24 +316,19 @@ func SetRoomSkipChats(roomID int64, skip bool) error {
 		Update("skip_chats", skip).Error
 }
 
-// CountContents 返回某聊天室本地的消息条数。
+// CountContents 返回某聊天室本地的消息条数（读取触发器维护的 room_stats）。
 func CountContents(roomID int64) int64 {
-	var n int64
-	_ = DB().Model(&ChatContent{}).Where("room_id = ?", roomID).Count(&n).Error
+	n, _, _, err := readRoomStats(roomID)
+	if err != nil {
+		return 0
+	}
 	return n
 }
 
-// ContentIDRange 返回某聊天室本地已同步的 content id 范围。
+// ContentIDRange 返回某聊天室本地已同步的 content id 范围（读取 room_stats）。
 func ContentIDRange(roomID int64) (minID, maxID int64, err error) {
-	var row struct {
-		MinID int64
-		MaxID int64
-	}
-	err = db.Model(&ChatContent{}).
-		Select("COALESCE(MIN(id),0) as min_id, COALESCE(MAX(id),0) as max_id").
-		Where("room_id = ?", roomID).
-		Scan(&row).Error
-	return row.MinID, row.MaxID, err
+	_, minID, maxID, err = readRoomStats(roomID)
+	return minID, maxID, err
 }
 
 // ListChats 返回某聊天室的全部消息（按时间升序）。
@@ -439,18 +437,24 @@ func MaxBroadcastCommentID(broadcastingID int64) (int64, error) {
 	return row.MaxID, err
 }
 
-// BroadcastCommentStats 返回某场直播本地评论数 / 打赏条数 / 打赏总额。
+// BroadcastCommentStats 返回某场直播本地评论数 / 打赏条数 / 打赏总额
+// （读取触发器维护的 broadcast_stats，不再每次聚合 broadcast_comments）。
 func BroadcastCommentStats(broadcastingID int64) (count, tips, amount int64, err error) {
 	var row struct {
 		Count  int64
 		Tips   int64
 		Amount int64
 	}
-	err = db.Model(&BroadcastComment{}).
-		Select("COUNT(*) as count, COALESCE(SUM(is_tip),0) as tips, COALESCE(SUM(amount),0) as amount").
-		Where("broadcasting_id = ?", broadcastingID).
-		Scan(&row).Error
-	return row.Count, row.Tips, row.Amount, err
+	err = db.Table("broadcast_stats").
+		Select("comment_count AS count, tip_count AS tips, tip_amount AS amount").
+		Where("broadcasting_id = ?", broadcastingID).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, 0, 0, nil
+	}
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	return row.Count, row.Tips, row.Amount, nil
 }
 
 // Stats 返回各表条数，用于 status 展示。

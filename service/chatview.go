@@ -136,7 +136,7 @@ func (s *Syncer) exportOwnerIndex(owner *dal.Owner) error {
 		link := filepath.ToSlash(filepath.Join(r.DirName, "index.html"))
 		b.WriteString("<li><a href=\"" + html.EscapeString(link) + "\">" +
 			html.EscapeString(r.Name) + "</a><br><span class=\"t\">消息 " +
-			fmt.Sprint(countContents(r.ID)) + " 条 · 未读 " + fmt.Sprint(r.UnreadCount))
+			fmt.Sprint(dal.CountContents(r.ID)) + " 条 · 未读 " + fmt.Sprint(r.UnreadCount))
 		if !r.Authorized {
 			b.WriteString(" · <span class=\"lock\">未授权</span>")
 		}

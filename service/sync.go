@@ -764,14 +764,8 @@ func (s *Syncer) syncChatrooms(owner *dal.Owner) {
 		s.backfillOwnerImages(owner, room)
 		minID, maxID, _ := dal.ContentIDRange(room.ID)
 		s.logf("    新增消息内容 %d 条，本地共 %d 条（content id %d ~ %d）",
-			newCount, countContents(room.ID), minID, maxID)
+			newCount, dal.CountContents(room.ID), minID, maxID)
 	}
-}
-
-func countContents(roomID int64) int64 {
-	var n int64
-	_ = dal.DB().Model(&dal.ChatContent{}).Where("room_id = ?", roomID).Count(&n).Error
-	return n
 }
 
 // ensureRoomDirName 生成（或沿用）聊天室目录名。
