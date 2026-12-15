@@ -156,6 +156,7 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 		// 已知的最小 chat 编号（chat id），用来判断「到底到没到 oldest_id」。
 		// 从首屏已经见过的范围起算，否则房间本身只有一页时会把空页误判成异常。
 		lastMinChatID := tailMinChatID
+		reachedOldest := false
 		for pages < maxPages && cursor > 0 {
 			chats, meta, err := fetch(bitfan.ChatsQuery{
 				RoomID: room.ID, Cursor: cursor, Exclude: true,
@@ -172,6 +173,7 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 					return totalNew, fmt.Errorf("聊天室 %s 历史回溯提前返回空页（最小 chat %d > oldest_id %d），保留断点重试",
 						room.Name, lastMinChatID, oldestChatID)
 				}
+				reachedOldest = true
 				break
 			}
 			res, err := s.persistChats(owner, room, chats)
@@ -194,11 +196,16 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 			cursor = res.MinID
 			// 已经翻到房间最老的一条
 			if oldestChatID > 0 && res.MinChatID <= oldestChatID {
+				reachedOldest = true
 				break
 			}
 		}
-		// 只有「因回填触发」的全量才写标记，首次同步不需要。
-		if preMin > 0 {
+		if pages >= maxPages && cursor > 0 && !reachedOldest {
+			s.logf("    [warn] 历史回溯达到页数上限（%d 页），还没到 oldest_id，下次同步继续", maxPages)
+		}
+		// 只有「因回填触发」且确实翻到头（或房间本身一页翻完）才写标记，首次同步不需要。
+		// 中途因页数上限/异常停下的不写，避免把没补完的房间当成已完成。
+		if preMin > 0 && reachedOldest {
 			markVideoBackfilled(room.ID)
 		}
 	}
