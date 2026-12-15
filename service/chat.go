@@ -18,6 +18,7 @@ type chatPersistResult struct {
 	MinID       int64
 	MaxID       int64
 	MinChatID   int64
+	MaxChatID   int64
 }
 
 // syncRoomChats 同步一个聊天室的全部消息。
@@ -66,12 +67,16 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 	if err != nil {
 		return 0, err
 	}
+	lastChatID := int64(0)
+	tailMinChatID := int64(0)
 	if len(tailChats) > 0 {
 		res, err := s.persistChats(owner, room, tailChats)
 		if err != nil {
 			return totalNew, err
 		}
 		totalNew += res.NewContents
+		lastChatID = res.MaxChatID
+		tailMinChatID = res.MinChatID
 	}
 
 	minID, maxID, err := dal.ContentIDRange(room.ID)
@@ -84,7 +89,7 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 		cursor := preMax
 		newPages := 0 // 只数这一步翻了几页，进度里的「第 N 页」才对得上
 		for pages < maxPages {
-			chats, _, err := fetch(bitfan.ChatsQuery{
+			chats, meta, err := fetch(bitfan.ChatsQuery{
 				RoomID: room.ID, Cursor: cursor, Exclude: true,
 				MaxIndex: pageSize, SinceIndex: 0,
 			})
@@ -92,6 +97,12 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 				return totalNew, err
 			}
 			if len(chats) == 0 {
+				// 空页不等于「已经追到最新」：meta.latest_id（chat 编号）还大于本地见到的最新 chat，
+				// 说明分页提前断了或中间消息缺失；保留断点报错，不能静默当成同步完成。
+				if meta != nil && meta.LatestID > 0 && lastChatID > 0 && lastChatID < meta.LatestID {
+					return totalNew, fmt.Errorf("聊天室 %s 向前翻页提前返回空页（本地最新 chat %d < latest_id %d），保留断点重试",
+						room.Name, lastChatID, meta.LatestID)
+				}
 				break
 			}
 			res, err := s.persistChats(owner, room, chats)
@@ -100,12 +111,15 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 			}
 			totalNew += res.NewContents
 			newPages++
+			if res.MaxChatID > lastChatID {
+				lastChatID = res.MaxChatID
+			}
 			// 首次同步翻的是整个房间的历史，几百页、上万条，中途没有反馈很像卡死。
 			// 进度行用 \r 原地刷新：左边是起点，箭头右边是刚读到的位置。
 			s.progressf("\r    聊天室 %s 取新消息 content %d → %d · 第 %d 页",
 				shortTitle(room.Name), preMax, res.MaxID, newPages)
 			if res.MaxID <= cursor {
-				break // 没有推进，避免死循环
+				return totalNew, fmt.Errorf("聊天室 %s 向前翻页没有推进（content %d），保留断点重试", room.Name, cursor)
 			}
 			cursor = res.MaxID
 			if len(chats) < pageSize {
@@ -137,6 +151,9 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 		if tailMeta != nil {
 			oldestChatID = tailMeta.OldestID
 		}
+		// 已知的最小 chat 编号（chat id），用来判断「到底到没到 oldest_id」。
+		// 从首屏已经见过的范围起算，否则房间本身只有一页时会把空页误判成异常。
+		lastMinChatID := tailMinChatID
 		for pages < maxPages && cursor > 0 {
 			chats, meta, err := fetch(bitfan.ChatsQuery{
 				RoomID: room.ID, Cursor: cursor, Exclude: true,
@@ -146,6 +163,13 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 				return totalNew, err
 			}
 			if len(chats) == 0 {
+				// 正常回溯会在包含最老消息的那一页命中 MinChatID <= oldest_id 结束。
+				// 没到 oldest 却返回空页 = 分页提前断了（或服务端删了旧消息），
+				// 不能当成「历史已完整」；报错保留断点，也不会写回填完成标记。
+				if oldestChatID > 0 && (lastMinChatID == 0 || lastMinChatID > oldestChatID) {
+					return totalNew, fmt.Errorf("聊天室 %s 历史回溯提前返回空页（最小 chat %d > oldest_id %d），保留断点重试",
+						room.Name, lastMinChatID, oldestChatID)
+				}
 				break
 			}
 			res, err := s.persistChats(owner, room, chats)
@@ -154,13 +178,16 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 			}
 			totalNew += res.NewContents
 			backPages++
+			if lastMinChatID == 0 || res.MinChatID < lastMinChatID {
+				lastMinChatID = res.MinChatID
+			}
 			s.progressf("\r    聊天室 %s 回溯 content %d → %d · 第 %d 页 · 新增 %d 条",
 				shortTitle(room.Name), startCursor, res.MinID, backPages, totalNew)
 			if meta != nil && meta.OldestID > 0 {
 				oldestChatID = meta.OldestID
 			}
 			if res.MinID >= cursor {
-				break
+				return totalNew, fmt.Errorf("聊天室 %s 历史回溯没有推进（content %d），保留断点重试", room.Name, cursor)
 			}
 			cursor = res.MinID
 			// 已经翻到房间最老的一条
@@ -213,6 +240,9 @@ func (s *Syncer) persistChats(owner *dal.Owner, room *dal.ChatRoom, chats []bitf
 		})
 		if res.MinChatID == 0 || ch.ID < res.MinChatID {
 			res.MinChatID = ch.ID
+		}
+		if ch.ID > res.MaxChatID {
+			res.MaxChatID = ch.ID
 		}
 
 		for _, cc := range ch.ChatContents {
