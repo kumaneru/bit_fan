@@ -22,6 +22,7 @@ import (
 )
 
 // RecordFileName 生成录制文件名：yyyyMMdd_HHmmss_<原始标题>.<ext>。
+// 时间精确到秒，同标题的不同场次天然不会撞名；同一场重复跑会覆盖自己。
 // 时间优先取直播实际开播时间，取不到就用当前时间。
 func RecordFileName(b *bitfan.Broadcasting, ext string) string {
 	t := time.Now()
@@ -271,10 +272,6 @@ func downloadFileOnce(ctx context.Context, cli *http.Client, rawURL, dst string,
 //
 // 直播进行中没有可直连的媒体地址（实测电台型走 Agora WebRTC，SRTP 加密），
 // 会返回错误，由调用方回退到浏览器录制。
-//
-// 视频型直播（Vimeo / HLS / yt-dlp）**暂未实现**：截至 2026-12-08，
-// 关注的 3 个 fc 一共只出现过 RadioBroadcasting 一种类型，
-// 相关代码没有任何真实场次可验证，等真的遇到再补。
 func TryDirect(ctx context.Context, client *bitfan.Client, b *bitfan.Broadcasting, outDir string, logf func(string, ...any)) (*DirectResult, error) {
 	if b == nil {
 		return nil, fmt.Errorf("没有直播信息")
@@ -282,57 +279,36 @@ func TryDirect(ctx context.Context, client *bitfan.Client, b *bitfan.Broadcastin
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	cli := directHTTP()
-
-	// 1) 回放直链
-	//
-	// 只认真正的媒体地址（AudioURL / SrcURL）。
-	// archive.url 是 …/broadcasting_archive 的 **HTML 页面**，不带 cookie 一律 401，
-	// 绝不能当媒体下载（否则会把 81 KB 的网页存成 .bin 并当作回放落库）。
-	if b.Archive != nil {
+	if replayReady(b) {
+		replayMu.Lock()
+		defer replayMu.Unlock()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		var lastErr error
-		for _, cand := range []string{b.Archive.AudioURL, b.Archive.SrcURL} {
-			if cand == "" {
+		candidates := []string{b.Archive.AudioURL, b.Archive.SrcURL}
+		if b.IsVideo() {
+			candidates = []string{b.Archive.SrcURL}
+		}
+		for _, raw := range candidates {
+			if raw == "" {
 				continue
 			}
-			// 去重：同一个 S3 对象已经下载过就不再重复拉。
-			if p, n, ok := findDownloaded(outDir, MediaKey(cand)); ok {
-				logf("回放已存在，跳过重复下载: %s（%.1f MB）", p, float64(n)/(1<<20))
-				return &DirectResult{Path: p, Bytes: n, Method: "回放直链（已存在）"}, nil
+			res, err := downloadReplayMedia(ctx, b, outDir, raw, logf)
+			if err == nil {
+				return res, nil
 			}
-			dst := filepath.Join(outDir, RecordFileName(b, archiveExt(cand)))
-			logf("发现回放直链，直接下载: %s", redactQuery(cand))
-			n, err := downloadFile(ctx, cli, cand, dst, nil)
-			if err != nil {
-				lastErr = err
-				logf("[warn] 直链下载失败，换下一个候选: %v", err)
-				continue
-			}
-			registerDownloaded(outDir, MediaKey(cand), dst, n)
-			return &DirectResult{Path: dst, Bytes: n, Method: "回放直链"}, nil
+			lastErr = err
 		}
-		// 直链都不可用时，退回页面里找 <audio src> / data-archive-audio-url。
-		if page := archiveURLFromPages(client, b, logf); page != "" {
-			if p, n, ok := findDownloaded(outDir, MediaKey(page)); ok {
-				logf("回放已存在，跳过重复下载: %s（%.1f MB）", p, float64(n)/(1<<20))
-				return &DirectResult{Path: p, Bytes: n, Method: "回放直链（已存在）"}, nil
-			}
-			dst := filepath.Join(outDir, RecordFileName(b, archiveExt(page)))
-			logf("从回放页面取到媒体地址，开始下载: %s", redactQuery(page))
-			n, err := downloadFile(ctx, cli, page, dst, nil)
-			if err != nil {
-				lastErr = err
-				logf("[warn] 页面地址下载失败: %v", err)
-			} else {
-				registerDownloaded(outDir, MediaKey(page), dst, n)
-				return &DirectResult{Path: dst, Bytes: n, Method: "回放直链（页面解析）"}, nil
+		if !b.IsVideo() && client != nil && ctx.Err() == nil {
+			if raw := archiveURLFromPages(client, b, logf); raw != "" {
+				return downloadReplayMedia(ctx, b, outDir, raw, logf)
 			}
 		}
-		if lastErr != nil && !b.OnAir() && b.Archive.Available() {
-			return nil, fmt.Errorf("下载回放失败: %v", lastErr)
+		if lastErr != nil {
+			return nil, lastErr
 		}
 	}
-
 	if b.OnAir() {
 		return nil, fmt.Errorf("这场直播（%s）走 Agora WebRTC 实时流，直播进行中没有可直连的媒体地址", b.Type)
 	}

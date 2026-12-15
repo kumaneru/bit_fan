@@ -20,6 +20,7 @@
 # 源码与文档文件
 !/main.go
 !/main_record.go
+!/main_replay.go
 !/main_chats.go
 !/main_chats_test.go
 !/console_windows.go

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -822,6 +823,42 @@ func (s *Syncer) syncBroadcastings(owner *dal.Owner) {
 	if err != nil || len(resp.Broadcastings) == 0 {
 		return
 	}
+	// 继续读取后续场次；防止服务端重复返回同一页。
+	for page := 1; ; {
+		next := resp.Meta.NextPage
+		if next == 0 && page < resp.Meta.TotalPages {
+			next = page + 1
+		}
+		if next <= page {
+			break
+		}
+		more, err := s.Client.Broadcastings(sub, next, 50)
+		if err != nil {
+			s.logf("[warn] 直播第 %d 页获取失败: %v", next, err)
+			break
+		}
+		if more == nil || len(more.Broadcastings) == 0 || (more.Meta.CurrentPage > 0 && more.Meta.CurrentPage != next) {
+			break
+		}
+		first, _ := bitfan.ParseBroadcasting(more.Broadcastings[0])
+		if first == nil {
+			break
+		}
+		duplicate := false
+		for _, raw := range resp.Broadcastings {
+			var item struct{ ID int64 }
+			if json.Unmarshal(raw, &item) == nil && item.ID == first.ID {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
+			break
+		}
+		resp.Broadcastings = append(resp.Broadcastings, more.Broadcastings...)
+		resp.Meta = more.Meta
+		page = next
+	}
 	total := len(resp.Broadcastings)
 	saved := 0
 	for i, item := range resp.Broadcastings {
@@ -832,10 +869,18 @@ func (s *Syncer) syncBroadcastings(owner *dal.Owner) {
 		}
 		// 这一轮要逐场过一遍，已结束且本地没评论的还要再抓一次评论，慢的时候要几十秒。
 		s.progressf("\r  直播 %d/%d  %s", i+1, total, shortTitle(nonEmpty(b.Title, "无标题")))
-		if _, err := SaveBroadcasting(b, owner.Code, sub); err != nil {
+		row, saveErr := SaveBroadcasting(b, owner.Code, sub)
+		if saveErr != nil {
 			continue
 		}
 		saved++
+		if s.Downloader != nil && s.Downloader.Enabled && b.Ended() && b.Authorized && (b.Archive == nil || b.Archive.ShowStatus || row.ArchiveStatus == "success") {
+			if _, err := s.DownloadReplay(context.Background(), row, owner); err != nil {
+				s.Downloader.Stats.Failed++
+				s.logf("[warn] 回放 %d: %v", b.ID, err)
+			}
+		}
+
 		// 已结束的直播：只有「有会员权限 + 还没抓过」的才抓一次（详情 + 评论）。
 		// 没权限的连直播本身都拿不到，抓评论只会一场一个 401；抓过的（哪怕 0 条评论）也不再重复。
 		if !b.OnAir() && b.URLToken != "" && b.Authorized {

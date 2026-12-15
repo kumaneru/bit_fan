@@ -334,6 +334,12 @@ func RecordLive(ctx context.Context, opts RecordOptions) (*RecordOutcome, error)
 	case <-time.After(5 * time.Second):
 	}
 
+	if outcome != nil && b.Ended() {
+		if err := dal.SaveBroadcastReplay(b.ID, outcome.Path, outcome.Bytes); err != nil {
+			return nil, err
+		}
+		return outcome, nil
+	}
 	if outcome != nil {
 		_ = dal.SaveBroadcastRecord(b.ID, outcome.Path, outcome.Method, outcome.Bytes, dal.Now())
 		refreshCommentStats(b.ID)
@@ -348,6 +354,11 @@ func RecordLive(ctx context.Context, opts RecordOptions) (*RecordOutcome, error)
 			}
 		}
 		return outcome, nil
+	}
+	if !opts.DirectOnly && ctx.Err() == nil && b.OnAir() {
+		if replay := fetchReplayAfterEnd(ctx, opts, b, outDir, "", logf); replay != nil {
+			return replay, nil
+		}
 	}
 	if err == nil {
 		err = fmt.Errorf("录制失败")
@@ -388,7 +399,7 @@ func fetchReplayAfterEnd(ctx context.Context, opts RecordOptions, b *bitfan.Broa
 		detail, err := opts.Client.BroadcastingDetail(opts.Subdomain, b.URLToken)
 		if err != nil {
 			logf("[warn] 查询回放信息失败: %v", err)
-		} else if detail != nil {
+		} else if detail != nil && detail.ID == b.ID {
 			// 下播后的状态与归档字段必须落库，否则本地会一直停在 on_air / init。
 			if _, serr := SaveBroadcasting(detail, opts.OwnerCode, opts.Subdomain); serr != nil {
 				logf("[warn] 回放信息落库失败: %v", serr)
@@ -401,7 +412,7 @@ func fetchReplayAfterEnd(ctx context.Context, opts RecordOptions, b *bitfan.Broa
 				logf("回放状态: %s", nonEmpty(status, "无"))
 				lastStatus = status
 			}
-			if detail.Archive != nil && detail.Archive.Available() {
+			if replayReady(detail) && detail.Archive.Available() {
 				logf("发现完整回放，开始补抓 ...")
 				res, derr := TryDirect(ctx, opts.Client, detail, outDir, logf)
 				if derr != nil {
@@ -421,7 +432,10 @@ func fetchReplayAfterEnd(ctx context.Context, opts RecordOptions, b *bitfan.Broa
 							res.Path = renamed
 						}
 					}
-					_ = dal.SaveBroadcastReplay(b.ID, res.Path, res.Bytes)
+					if err := dal.SaveBroadcastReplay(b.ID, res.Path, res.Bytes); err != nil {
+						logf("[warn] 回放入库失败: %v", err)
+						return nil
+					}
 					logf("回放已保存: %s（%s，%.1f MB）", res.Path, res.Method, float64(res.Bytes)/(1<<20))
 					return &RecordOutcome{Path: res.Path, Bytes: res.Bytes, Method: res.Method}
 				}

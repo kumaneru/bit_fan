@@ -200,6 +200,8 @@ func run(args []string) error {
 			return err
 		}
 		return cmdLive(rest, gf)
+	case "replay":
+		return cmdReplay(rest, gf)
 	case "record":
 		return cmdRecord(rest, gf)
 	case "help", "-h", "--help":
@@ -272,6 +274,7 @@ func printUsage() {
                           之后按 --interval 循环同步，同时续期登录态（Ctrl+C 退出）
                           --interval 是「同步间隔」，与开播检测无关；
                           开播检测是独立轮询，默认 5 秒（--poll），检测到开播立即开始录制
+  replay ID | --all | --list  补下载指定场次、全部回放或仅查看列表
   record [--direct] [--browser PATH]
                           立即录制当前正在直播的直播（同时抓评论与打赏）
                           --direct 只用不依赖浏览器的方式（回放直链），失败即报错

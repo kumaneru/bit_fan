@@ -45,6 +45,7 @@ bitfan.id 的离线同步工具：登录一次即可长期使用，把关注的 
 | （无参数 / 双击 exe） | 按 `config.yaml` 的 `live`：只同步一次，或进入保活监控 |
 | `live [--interval 3m]` | 保活监控：循环同步 + 续期登录态，`Ctrl+C` 退出（显式执行时总是保活）；检测到开播自动录制 |
 | `record [--direct] [--max-duration 30s] [--replay-wait 15m]` | 立即录制当前正在直播的直播，同时抓评论与打赏 |
+| `replay ID` / `replay --all` / `replay --list` | 补下载回放：指定场次 / 本地全部场次 / 只看状态（不抓記事与聊天） |
 | `login [--email --password --save]` | 登录一次，保存会话 |
 | `status [--offline]` | 登录状态、代理、默认模式、数据库与媒体目录概况 |
 | `logout` | 清除本地会话（不动 `config.yaml` 的账号密码） |
@@ -114,9 +115,10 @@ live: false                        # 双击 exe 时是否进入保活监控；fa
 |---|---|
 | 直播中 · Agora WebRTC（电台 `RadioBroadcasting` 等） | 用本机 **Edge / Chrome 无头模式**录制：注入登录 cookie，抓远端音视频轨，浏览器内编码，再由程序按 192 KiB 分块主动取回。视频场次录成 `webm`（VP8 + Opus），纯音频场次录成 `m4a`（AAC）。录完若本机有 ffmpeg，会无损重封装一次补上时长（否则进度条拖不动，但不影响播放） |
 | 已下播 · 有回放 | 回放直链直接下载（失败自动重取新签名重试、可断点续传），**不依赖浏览器** |
-| 视频型直播（Vimeo / HLS） | **暂未实现**。至今 3 个 fc 只出现过电台型，没有任何真实场次可验证，等真的遇到再补 |
+| 视频型直播（Vimeo / HLS） | 直播中的流**还录不了**；已下播、回放上架的 Vimeo 场次可以下（`replay`，走 yt-dlp） |
 
 - 录制文件：`media_dir/<fc 名>/live/yyyyMMdd_HHmmss_<直播标题>.<扩展名>`
+  （时间精确到秒，同标题的不同场次不会撞名；同一场重复跑会覆盖自己）
 - **评论与打赏**：录制期间每 25 秒抓一次，落库并导出到
   `live/yyyyMMdd_HHmmss_<直播标题>.html`（打赏带金额标记，列表页有汇总）
 - **不能回溯**：Agora 直播流没有回放缓冲，录制只能覆盖「开始录之后」的部分。
@@ -128,6 +130,15 @@ live: false                        # 双击 exe 时是否进入保活监控；fa
 - 浏览器录制链路可用 `BITFAN_RECORD_E2E=1 go test ./recorder -run TestRecordPageTransport -v`
   在本机自查（用一张合成音视频的测试页，不需要真实直播）。
 - 找不到浏览器时录制会明确报错并跳过，不影响同步。
+
+**补下载回放**
+
+- 正常同步时会顺带检查「已结束 + 有会员权限 + 本地还没有回放」的场次，有就补下来；
+  回放还没上架的场次会在后续同步里再查（详情接口每次给新签名）。
+- 手动补：`bit_fan replay 65740` 单场，`bit_fan replay --all` 本地全部，`bit_fan replay --list` 只看状态。
+- 视频回放走 `yt-dlp` + `ffmpeg`（Vimeo 只有分轨流，必须合并成 mp4），音频回放用内置下载器；
+  落盘前用 `ffprobe` 检查音轨 / 视频轨，通过才登记数据库。没装这套工具时只会跳过视频回放，同步照常。
+- 回放文件名：`yyyyMMdd_HHmmss_<标题>_replay.<扩展名>`，与直播期间的录制（同前缀、无 `_replay`）区分。
 
 ## 产物：离线网页
 

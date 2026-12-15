@@ -2,6 +2,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -68,42 +69,39 @@ func (d *Downloader) DownloadArticleVideos(ownerDir string, a *dal.Article) int 
 	return downloaded
 }
 
-// downloadOneVimeo 用 yt-dlp 下载单个 Vimeo 视频并为 mp4，落盘 + 记库，返回绝对路径。
-func (d *Downloader) downloadOneVimeo(ownerCode, ownerDir string, sourceID int64, id, urlKey string, t time.Time) (string, error) {
-	if !d.Enabled {
-		return "", nil
-	}
-	dir := filepath.Join(d.Root, ownerDir, filepath.FromSlash(videoSubDir))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+// fetchVimeoMP4 用 yt-dlp 把 Vimeo 播放页抓成 mp4，返回 <outDir>/<stem>.mp4。
+//
+// 記事正文视频与直播回放共用这一套（别再各写一份）：
+//   - URL 用 -a - 从 stdin 传，带 h= 的私密查询参数不进进程命令行；
+//   - Referer 统一 vimeoReferer，代理沿用配置；
+//   - 分片下完偶发中断（实测有 3 篇被中断），外层重试 3 轮，yt-dlp 从 .part-FragN 续传；
+//   - 成功或失败都清掉分片残留，目录里只留最终 mp4。
+func fetchVimeoMP4(ctx context.Context, pageURL, outDir, stem string) (string, error) {
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return "", fmt.Errorf("创建视频目录失败: %v", err)
 	}
-	stem := utils.TimePrefix(t) + "vimeo_" + utils.SanitizeName(id)
-	// yt-dlp 的 -o 模板指向一个固定名；合并后产物就是 <stem>.mp4。
-	outTemplate := filepath.Join(dir, stem+".%(ext)s")
-	target := filepath.Join(dir, stem+".mp4")
-
+	outTemplate := filepath.Join(outDir, stem+".%(ext)s")
+	target := filepath.Join(outDir, stem+".mp4")
 	args := []string{
 		"--no-warnings", "--no-playlist", "--newline",
-		// 分片下载偶发中断（实测 3 篇在分片下完后被中断），交给 yt-dlp 自己重试；
-		// 仍有失败时外层再整轮重试，yt-dlp 会从 .part-FragN 断点续传，代价很小。
 		"--retries", "10", "--fragment-retries", "10",
 		"--retry-sleep", "2", "--socket-timeout", "30",
 		"--add-header", "Referer:" + vimeoReferer,
 		"-f", "bestvideo+bestaudio/best", "--merge-output-format", "mp4",
 		"-o", outTemplate,
+		"-a", "-",
 	}
 	if proxy := config.ProxyURL(); proxy != nil {
 		args = append(args, "--proxy", proxy.String())
 	}
-	args = append(args, fmt.Sprintf(vimeoURLTmpl, id))
-
 	const maxAttempts = 3
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		cmd, cerr := ytdlpCommand(args)
+		cmd, cerr := ytdlpCommand(ctx, args)
 		if cerr != nil {
 			return "", cerr
 		}
+		cmd.Stdin = strings.NewReader(pageURL + "\n")
 		// yt-dlp 的输出（进度/信息）吞掉，不刷屏；失败时取摘要供排查。
 		out, runErr := cmd.CombinedOutput()
 		if runErr == nil {
@@ -117,16 +115,36 @@ func (d *Downloader) downloadOneVimeo(ownerCode, ownerDir string, sourceID int64
 		}
 	}
 	if lastErr != nil {
-		// 重试都失败：清掉半成品分片，避免目录里长期堆 .part-FragN。
-		cleanVimeoPartials(dir, stem)
+		cleanVimeoPartials(outDir, stem)
 		return "", lastErr
 	}
 	info, err := os.Stat(target)
 	if err != nil || info.Size() == 0 {
+		cleanVimeoPartials(outDir, stem)
 		return "", fmt.Errorf("未找到下载产物 %s", target)
 	}
-	// 合并完成后清掉分轨/分片残留，目录里只留最终 mp4。
-	cleanVimeoPartials(dir, stem)
+	cleanVimeoPartials(outDir, stem)
+	return target, nil
+}
+
+// downloadOneVimeo 用 yt-dlp 下载单个 Vimeo 视频并为 mp4，落盘 + 记库，返回绝对路径。
+func (d *Downloader) downloadOneVimeo(ownerCode, ownerDir string, sourceID int64, id, urlKey string, t time.Time) (string, error) {
+	if !d.Enabled {
+		return "", nil
+	}
+	dir := filepath.Join(d.Root, ownerDir, filepath.FromSlash(videoSubDir))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("创建视频目录失败: %v", err)
+	}
+	stem := utils.TimePrefix(t) + "vimeo_" + utils.SanitizeName(id)
+	target, err := fetchVimeoMP4(context.Background(), fmt.Sprintf(vimeoURLTmpl, id), dir, stem)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return "", fmt.Errorf("读取下载产物失败: %v", err)
+	}
 	if err := dal.SaveMedia(&dal.Media{
 		OwnerCode: ownerCode, Source: "article", SourceID: sourceID, Kind: "movie",
 		URLKey: urlKey, URL: fmt.Sprintf(vimeoPageTmpl, id),
@@ -141,13 +159,13 @@ func (d *Downloader) downloadOneVimeo(ownerCode, ownerDir string, sourceID int64
 }
 
 // ytdlpCommand 构造 yt-dlp 命令：优先 PATH 上的 yt-dlp，找不到则 python -m yt_dlp。
-func ytdlpCommand(args []string) (*exec.Cmd, error) {
+func ytdlpCommand(ctx context.Context, args []string) (*exec.Cmd, error) {
 	if path, err := exec.LookPath("yt-dlp"); err == nil {
-		return exec.Command(path, args...), nil
+		return exec.CommandContext(ctx, path, args...), nil
 	}
 	for _, py := range []string{"python", "python3"} {
 		if path, err := exec.LookPath(py); err == nil {
-			cmd := exec.Command(path, append([]string{"-m", "yt_dlp"}, args...)...)
+			cmd := exec.CommandContext(ctx, path, append([]string{"-m", "yt_dlp"}, args...)...)
 			return cmd, nil
 		}
 	}
