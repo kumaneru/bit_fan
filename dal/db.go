@@ -53,6 +53,9 @@ func Init(path string) error {
 	if err := initStatsAcceleration(); err != nil {
 		return fmt.Errorf("初始化增量统计失败: %v", err)
 	}
+	if err := initChatSearch(); err != nil {
+		return fmt.Errorf("初始化聊天搜索索引失败: %v", err)
+	}
 	return nil
 }
 

@@ -21,6 +21,7 @@
 !/main.go
 !/main_record.go
 !/main_replay.go
+!/main_search.go
 !/main_chats.go
 !/main_chats_test.go
 !/console_windows.go

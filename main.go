@@ -193,6 +193,8 @@ func run(args []string) error {
 		return cmdLogin(rest, gf)
 	case "status":
 		return cmdStatus(rest, gf)
+	case "search":
+		return cmdSearch(rest, gf)
 	case "logout":
 		return cmdLogout()
 	case "live":
@@ -268,6 +270,8 @@ func printUsage() {
 命令:
   login             登录一次（账号密码），登录态写入 session.json 长期复用
   status            查看登录状态、代理、数据库与媒体目录
+  search [--room ID] [--limit N] <关键字>
+                    离线搜索本地聊天记录（正文 / 昵称，跨聊天室按时间倒序）
   logout            清除本地会话
   live [--interval 3m] [--poll 5s]
                           保活监控：启动后立即跑首轮全量同步（过程实时输出），
