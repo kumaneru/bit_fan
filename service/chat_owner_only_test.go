@@ -29,15 +29,33 @@ func testChats() []bitfan.Chat {
 			User:         bitfan.ChatUser{ID: 1, Nickname: "fc 主"},
 			ChatContents: []bitfan.ChatContent{{ID: 1050, Type: "ChatMessage", Body: "fc 主发言", CreatedAt: "2026-12-15T10:05:00+09:00"}},
 		},
+		{
+			ID: 110, OwnFlag: true, CreatedAt: "2026-12-15T10:06:00+09:00",
+			User:         bitfan.ChatUser{ID: 99, Nickname: "自己"},
+			ChatContents: []bitfan.ChatContent{{ID: 1100, Type: "ChatMessage", Body: "自己发言(own_flag)", CreatedAt: "2026-12-15T10:06:00+09:00"}},
+		},
+		{
+			ID: 115, OwnFlag: false, CreatedAt: "2026-12-15T10:07:00+09:00",
+			User:         bitfan.ChatUser{ID: 209, Nickname: "自己(按用户ID)"},
+			ChatContents: []bitfan.ChatContent{{ID: 1150, Type: "ChatMessage", Body: "自己发言(user_id)", CreatedAt: "2026-12-15T10:07:00+09:00"}},
+		},
 	}
 }
 
-// TestPersistChatsOwnerOnly 确认 owner_only 只落库 fc 主的发言，但翻页范围仍覆盖整页。
+func withSelfUserID(t *testing.T, id string) {
+	t.Helper()
+	old := config.Sess.UserID
+	config.Sess.UserID = id
+	t.Cleanup(func() { config.Sess.UserID = old })
+}
+
+// TestPersistChatsOwnerOnly 确认 owner_only 保留 fc 主与自己的发言（own_flag 或 user_id 命中），翻页范围仍覆盖整页。
 func TestPersistChatsOwnerOnly(t *testing.T) {
 	openTempDB(t)
 	on := true
 	config.ApplyOverrides(config.Overrides{OwnerOnly: &on})
 	t.Cleanup(func() { config.ApplyOverrides(config.Overrides{}) })
+	withSelfUserID(t, "209")
 
 	owner := &dal.Owner{Code: "o", Name: "测试FC", DirName: "fc"}
 	room := &dal.ChatRoom{ID: 1, OwnerCode: "o", Name: "房间"}
@@ -47,28 +65,40 @@ func TestPersistChatsOwnerOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("persistChats: %v", err)
 	}
-	if res.NewContents != 1 {
-		t.Fatalf("只应新增 1 条 fc 主内容，得到 %d", res.NewContents)
+	if res.NewContents != 3 {
+		t.Fatalf("应新增 fc 主 + 2 条本人内容共 3 条，得到 %d", res.NewContents)
 	}
-	if res.MinID != 1000 || res.MaxID != 1050 || res.MinChatID != 100 || res.MaxChatID != 105 {
+	if res.MinID != 1000 || res.MaxID != 1150 || res.MinChatID != 100 || res.MaxChatID != 115 {
 		t.Fatalf("翻页范围应覆盖整页所有消息: %+v", res)
 	}
-	if n := dal.CountContents(room.ID); n != 1 {
-		t.Fatalf("chat_contents 应只有 1 条，得到 %d", n)
+	if n := dal.CountContents(room.ID); n != 3 {
+		t.Fatalf("chat_contents 应有 3 条，得到 %d", n)
 	}
+	wantContents := map[int64]bool{1050: true, 1100: true, 1150: true}
 	var contents []dal.ChatContent
 	if err := dal.DB().Where("room_id = ?", room.ID).Find(&contents).Error; err != nil {
 		t.Fatalf("查询内容: %v", err)
 	}
-	if len(contents) != 1 || contents[0].ID != 1050 || !contents[0].OwnerFlag {
-		t.Fatalf("落库内容不对: %+v", contents)
+	if len(contents) != len(wantContents) {
+		t.Fatalf("落库内容数量不对: %+v", contents)
 	}
+	for _, cc := range contents {
+		if !wantContents[cc.ID] {
+			t.Fatalf("不应落库普通成员内容: %+v", cc)
+		}
+	}
+	wantChats := map[int64]bool{105: true, 110: true, 115: true}
 	var chats []dal.Chat
 	if err := dal.DB().Where("room_id = ?", room.ID).Find(&chats).Error; err != nil {
 		t.Fatalf("查询消息: %v", err)
 	}
-	if len(chats) != 1 || chats[0].ID != 105 || !chats[0].OwnerFlag {
-		t.Fatalf("落库消息不对: %+v", chats)
+	if len(chats) != len(wantChats) {
+		t.Fatalf("落库消息数量不对: %+v", chats)
+	}
+	for _, ch := range chats {
+		if !wantChats[ch.ID] {
+			t.Fatalf("不应落库普通成员消息: %+v", ch)
+		}
 	}
 
 	res2, err := s.persistChats(owner, room, testChats())
@@ -86,6 +116,7 @@ func TestPersistChatsAllMembers(t *testing.T) {
 	off := false
 	config.ApplyOverrides(config.Overrides{OwnerOnly: &off})
 	t.Cleanup(func() { config.ApplyOverrides(config.Overrides{}) })
+	withSelfUserID(t, "209")
 
 	owner := &dal.Owner{Code: "o", Name: "测试FC", DirName: "fc"}
 	room := &dal.ChatRoom{ID: 1, OwnerCode: "o", Name: "房间"}
@@ -95,17 +126,17 @@ func TestPersistChatsAllMembers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("persistChats: %v", err)
 	}
-	if res.NewContents != 2 {
-		t.Fatalf("关闭 owner_only 应新增 2 条，得到 %d", res.NewContents)
+	if res.NewContents != 4 {
+		t.Fatalf("关闭 owner_only 应新增 4 条，得到 %d", res.NewContents)
 	}
-	if n := dal.CountContents(room.ID); n != 2 {
-		t.Fatalf("chat_contents 应有 2 条，得到 %d", n)
+	if n := dal.CountContents(room.ID); n != 4 {
+		t.Fatalf("chat_contents 应有 4 条，得到 %d", n)
 	}
 	var chats []dal.Chat
 	if err := dal.DB().Where("room_id = ?", room.ID).Find(&chats).Error; err != nil {
 		t.Fatalf("查询消息: %v", err)
 	}
-	if len(chats) != 2 {
-		t.Fatalf("chats 应有 2 条，得到 %d", len(chats))
+	if len(chats) != 4 {
+		t.Fatalf("chats 应有 4 条，得到 %d", len(chats))
 	}
 }

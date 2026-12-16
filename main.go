@@ -62,7 +62,7 @@ type globalFlags struct {
 	browser string
 	// chats 表示只管理聊天室拉取设置：不抓取内容，列出表格并交互切换。
 	chats bool
-	// cleanNonOwner 表示清理本地已有的非 fc 主聊天记录与对应媒体。
+	// cleanNonOwner 表示清理本地已有的其他成员聊天记录与对应媒体（保留 fc 主与本人）。
 	cleanNonOwner bool
 	// save 表示把本次的 --live / --no-live 写回 config.yaml，之后不带参数启动也照它来。
 	save bool
@@ -184,7 +184,7 @@ func run(args []string) error {
 			fmt.Printf("提示: 本次按%s运行（--live/--no-live 只在本次生效，不写回 config.yaml；要长期如此请加 --save）\n", what)
 		}
 		if gf.ownerOnly != nil {
-			what := "只保存 fc 主发言与媒体"
+			what := "只保存 fc 主与本人发言及媒体"
 			if !*gf.ownerOnly {
 				what = "保存全部成员发言与媒体"
 			}
@@ -192,7 +192,7 @@ func run(args []string) error {
 		}
 	}
 
-	// --clean-non-owner：清理本地已有的非 fc 主聊天记录（纯本地操作，不需要登录）。
+	// --clean-non-owner：清理本地已有的其他成员聊天记录（保留 fc 主与本人；纯本地操作，不需要登录）。
 	if gf.cleanNonOwner {
 		if err := initDB(); err != nil {
 			return err
@@ -301,7 +301,7 @@ func printUsage() {
   --debug           打印请求与 SQL 日志
   --live            本次运行强制保活监控（只在本次生效，不写回 config.yaml）
   --no-live         本次运行强制只同步一次（只在本次生效）
-  --owner-only      本次只保存 fc 主的聊天发言与图片视频（只在本次生效，不写回）
+  --owner-only      本次只保存 fc 主与本人的聊天发言及图片视频（只在本次生效，不写回）
   --no-owner-only   本次保存全部成员的聊天发言与图片视频（只在本次生效）
   --save            把本次的 --live / --no-live / --owner-only / --no-owner-only 写进 config.yaml，
                     之后不带参数启动（含双击 exe）就按它来
@@ -310,7 +310,7 @@ func printUsage() {
   --browser PATH    指定录制用的浏览器可执行文件（默认自动查找 Edge / Chrome）
   --set-groupchats  只管理聊天室的拉取设置：不抓取任何内容，列出各 FC 的聊天室
                     （[x] = 拉取，[ ] = 不拉取），方向键 + 空格切换，回车保存
-  --clean-non-owner 清理本地已有的非 fc 主聊天记录与对应图片/视频文件（执行前确认）
+  --clean-non-owner 清理本地已有的其他成员聊天记录与对应图片/视频文件（保留 fc 主与本人；确认后执行）
 
 命令:
   login             登录一次（账号密码），登录态写入 session.json 长期复用
@@ -613,7 +613,7 @@ func cmdStatus(args []string, gf globalFlags) error {
 		fmt.Println("默认模式: 只同步一次（无参数启动时同步完就结束）")
 	}
 	if config.OwnerOnlyMode() {
-		fmt.Println("聊天保存范围: 只保存 fc 主（owner_flag=true）的发言与图片/视频")
+		fmt.Println("聊天保存范围: 只保存 fc 主与本人的发言及图片/视频")
 	} else {
 		fmt.Println("聊天保存范围: 全部成员的发言与图片/视频")
 	}

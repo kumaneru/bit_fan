@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,7 +48,7 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 	pages := 0
 
 	// 本地已同步范围用聊天室记录里的游标，而不是 chat_contents 的范围：
-	// owner_only 模式只保存 fc 主的消息，库里范围会比实际翻过的范围窄，
+	// owner_only 模式只保存 fc 主与本人的消息，库里范围会比实际翻过的范围窄，
 	// 若拿库里的范围当游标，每次都会从头全量回溯。老库没有游标时退回库里的范围。
 	preMin, preMax := room.MinContentID, room.MaxContentID
 	if preMin == 0 || preMax == 0 {
@@ -64,7 +65,7 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 			}
 		}
 	}
-	// syncedMin/Max 跟踪本次实际翻到的服务端 content id 范围（包含未落库的非 fc 主消息）。
+	// syncedMin/Max 跟踪本次实际翻到的服务端 content id 范围（包含未落库的其他成员消息）。
 	syncedMin, syncedMax := preMin, preMax
 	mergeBounds := func(minID, maxID int64) {
 		if minID > 0 && (syncedMin == 0 || minID < syncedMin) {
@@ -153,7 +154,7 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 	}
 
 	// 3) 向后回溯历史（首次同步，或库里有缺视频地址的旧记录需要补齐）
-	// 之前用 owner_only 同步过、跳过非 fc 主消息的房间，关闭该开关后强制完整回溯一次，
+	// 之前用 owner_only 同步过、跳过其他成员消息的房间，关闭该开关后强制完整回溯一次，
 	// 把漏掉的普通成员历史补回来，翻到 oldest 后清除标记。
 	ownerOnly := config.OwnerOnlyMode()
 	ownerOnlyMissing := false
@@ -269,6 +270,35 @@ func ownerOnlyFillKey(roomID int64) string {
 	return fmt.Sprintf("owner_only_skip:%d", roomID)
 }
 
+// currentSelfUserID 返回当前登录账号的用户 id（未登录或解析失败时为 0）。
+func currentSelfUserID() int64 {
+	id, _ := strconv.ParseInt(strings.TrimSpace(config.Sess.UserID), 10, 64)
+	return id
+}
+
+// isSelfChat 判断一条聊天消息是否是当前登录账号自己发的。
+// 优先用接口返回的 own_flag；同时以 user.id == 当前用户 id 兜底（老数据/字段缺失时也能识别）。
+func isSelfChat(ch bitfan.Chat) bool {
+	if ch.OwnFlag {
+		return true
+	}
+	uid := currentSelfUserID()
+	return uid > 0 && ch.User.ID == uid
+}
+
+// isSelfChatRow 按本地 chats 记录判断是否本人发言。
+func isSelfChatRow(chatID int64) bool {
+	var ch dal.Chat
+	if err := dal.DB().Select("id", "own_flag", "user_id").Where("id = ?", chatID).Take(&ch).Error; err != nil {
+		return false
+	}
+	if ch.OwnFlag {
+		return true
+	}
+	uid := currentSelfUserID()
+	return uid > 0 && ch.UserID == uid
+}
+
 // persistChats 把一批消息写入数据库并下载其中的图片。
 func (s *Syncer) persistChats(owner *dal.Owner, room *dal.ChatRoom, chats []bitfan.Chat) (chatPersistResult, error) {
 	var res chatPersistResult
@@ -301,7 +331,7 @@ func (s *Syncer) persistChats(owner *dal.Owner, room *dal.ChatRoom, chats []bitf
 	ids := make([]int64, 0, len(chats))
 
 	for _, ch := range chats {
-		if ownerOnly && !ch.OwnerFlag {
+		if ownerOnly && !ch.OwnerFlag && !isSelfChat(ch) {
 			continue
 		}
 		createdUnix := int64(0)
@@ -355,10 +385,10 @@ func (s *Syncer) persistChats(owner *dal.Owner, room *dal.ChatRoom, chats []bitf
 		return res, err
 	}
 
-	// 下载图片与视频（owner_only 下普通成员的消息不落库也不下载）
+	// 下载图片与视频（owner_only 下只下载 fc 主与本人的消息附件）
 	if s.Downloader != nil {
 		for _, ch := range chats {
-			if ownerOnly && !ch.OwnerFlag {
+			if ownerOnly && !ch.OwnerFlag && !isSelfChat(ch) {
 				continue
 			}
 			for _, cc := range ch.ChatContents {
@@ -479,7 +509,7 @@ func (s *Syncer) retryFailedChatMedia(owner *dal.Owner, room *dal.ChatRoom) {
 		if err := dal.DB().Where("id = ?", m.SourceID).Take(&cc).Error; err != nil {
 			continue
 		}
-		if config.OwnerOnlyMode() && !cc.OwnerFlag {
+		if config.OwnerOnlyMode() && !cc.OwnerFlag && !isSelfChatRow(cc.ChatID) {
 			continue
 		}
 		t := utils.ParseTimeOr(cc.CreatedAt, time.Now())

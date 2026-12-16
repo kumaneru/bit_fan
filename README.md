@@ -59,13 +59,13 @@ bitfan.id 的离线同步工具：登录一次即可长期使用，把关注的 
 | `--proxy URL` | 代理地址，覆盖 `config.yaml` |
 | `--media-dir DIR` | 媒体根目录，覆盖 `config.yaml` |
 | `--live` / `--no-live` | 本次运行强制保活 / 强制只同步一次（只在本次生效，不写回 config） |
-| `--owner-only` / `--no-owner-only` | 本次只保存 fc 主（`owner_flag=true`）的聊天发言与图片视频 / 保存全部成员（只在本次生效，不写回 config） |
+| `--owner-only` / `--no-owner-only` | 本次只保存 fc 主（`owner_flag=true`）与本人（`own_flag` / 当前用户 id）的聊天发言与图片视频 / 保存全部成员（只在本次生效，不写回 config） |
 | `--save` / `-save` | 把本次的 `--live` / `--no-live` 或 `--owner-only` / `--no-owner-only` 写进 `config.yaml`，之后不带参数启动就按它来 |
 | `--interval 1m` | 保活间隔，配合 `--live` 使用；非保活路径传它会报错 |
 | `--no-record` | 关闭自动录制（保活监控时不再自动录开播） |
 | `--browser PATH` | 指定录制用的浏览器可执行文件（默认自动查找 Edge / Chrome） |
 | `--set-groupchats` | 只管理聊天室拉取设置（`[x]` 拉取 / `[ ]` 不拉取），不抓消息与記事 |
-| `--clean-non-owner` | 清理本地已有的非 fc 主聊天记录与对应图片/视频文件（执行前确认一次，纯本地操作） |
+| `--clean-non-owner` | 清理本地已有的其他成员聊天记录与对应图片/视频文件（保留 fc 主与本人；执行前确认一次，纯本地操作） |
 | `--debug` | 打印请求与 SQL 日志 |
 
 ## 配置（config.yaml）
@@ -78,7 +78,7 @@ password: ""
 proxy: http://127.0.0.1:7897       # 境外代理；也可写 none / 0 跳过显式代理（仍遵循系统 HTTP(S)_PROXY）
 media_dir: ./                      # 媒体根目录，默认即 bit_fan 文件夹本身
 live: false                        # 双击 exe 时是否进入保活监控；false = 只同步一次
-owner_only: false                  # true = 聊天室只保存 fc 主的发言与其图片/视频
+owner_only: false                  # true = 聊天室只保存 fc 主与自己（本人）的发言及图片/视频
 ```
 
 | 启动方式 | 结果 |
@@ -89,18 +89,19 @@ owner_only: false                  # true = 聊天室只保存 fc 主的发言�
 | `bit_fan --live --save` | 强制保活，并把 `live: true` 写回 config（以后不带参数就是保活） |
 | `bit_fan live` | 永远保活，不受 config 影响 |
 
-### 只保存 fc 主的发言（`owner_only`）
+### 只保存 fc 主与自己的发言（`owner_only`）
 
-`owner_only: true` 时，聊天室只把 fc 主（`owner_flag=true`）的消息写入数据库，
-并只下载这些消息里的图片与视频；普通成员的聊天记录与附件不落库、不下载。
+`owner_only: true` 时，聊天室只把 fc 主（`owner_flag=true`）和**当前登录账号本人**的消息写入数据库，
+并只下载这些消息里的图片与视频；其他成员的聊天记录与附件不落库、不下载。
+本人消息优先用接口的 `own_flag` 识别，并以 `user.id == 当前登录用户 id` 兜底（群聊里同样有效）。
 翻页游标照常推进，所以之后关闭开关（`--no-owner-only`，或改回 `false`）并再次同步时，
 会完整回溯一次把之前跳过的普通成员历史补回来。
 
 - 可在命令行临时开启：`bit_fan --owner-only`；长期开启：`bit_fan --owner-only --save`。
 - 只影响聊天室消息与聊天媒体；記事、直播评论/打赏不受影响。
 - 开启前已经保存的普通成员记录**不会被删除**。
-- 当 `config.yaml` 的 `owner_only` 从 `false` 改为 `true` 后，第一次同步会询问一次是否清理已有的非 fc 主记录
-  （非 fc 主消息、内容、对应聊天媒体记录及已下载的图片/视频文件；删除不可恢复，选否则保留且不再重复询问）。
+- 当 `config.yaml` 的 `owner_only` 从 `false` 改为 `true` 后，第一次同步会询问一次是否清理已有的其他成员记录
+  （不含 fc 主与本人；包括其他成员的消息、内容、对应聊天媒体记录及已下载的图片/视频文件；删除不可恢复，选否则保留且不再重复询问）。
   清理后会自动刷新聊天室页面，也可随时手动执行 `bit_fan --clean-non-owner`。
 - `status` 会显示当前「聊天保存范围」。
 

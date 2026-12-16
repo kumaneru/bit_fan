@@ -115,7 +115,8 @@ type Config struct {
 	// 命令行 --live / --no-live 可临时覆盖；显式执行 bit_fan live 总是保活。
 	Live bool `yaml:"live"`
 
-	// OwnerOnly 为 true 时聊天室只保存 fc 主（owner_flag=true）的发言及其图片/视频，
+	// OwnerOnly 为 true 时聊天室只保存 fc 主（owner_flag=true）与当前登录账号本人
+	// （own_flag=true 或 user.id 等于当前用户 id）的发言及其图片/视频，
 	// 其他成员的发言、图片、视频不落库也不下载；聊天室翻页游标照常推进。
 	// 只影响之后的同步，已有的其他成员记录不会被删除。
 	// 命令行 --owner-only / --no-owner-only 可临时覆盖，--save 可写回。
@@ -275,7 +276,7 @@ func LiveMode() bool {
 	return Conf.Live
 }
 
-// OwnerOnlyMode 返回本次运行是否只保存 fc 主的聊天发言与图片视频。
+// OwnerOnlyMode 返回本次运行是否只保存 fc 主与本人的聊天发言与图片视频。
 func OwnerOnlyMode() bool {
 	if applied.OwnerOnly != nil {
 		return *applied.OwnerOnly
