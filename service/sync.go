@@ -492,6 +492,11 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 			if !a.Authorized || a.PermanentURL == "" {
 				continue
 			}
+			if isYouTubeVia(a.Via) {
+				// YouTube 关联的动态帖（/feed/）没有普通記事正文容器和翻页栏，
+				// 不抓网页；标题、简介、缩略图与视频链接都来自 API 数据。
+				continue
+			}
 			loc, ok := before[a.ID]
 			needBody := strings.TrimSpace(a.Body) == "" && (!ok || strings.TrimSpace(loc.Body) == "")
 			needNav := needNavRefetch(ok, loc, hasNew)

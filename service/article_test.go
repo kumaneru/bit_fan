@@ -211,3 +211,99 @@ func TestRenderArticleNav(t *testing.T) {
 		t.Errorf("无导航时应返回空串, got %q", got)
 	}
 }
+
+func TestRenderYouTubeFeedArticle(t *testing.T) {
+	a := &dal.Article{
+		ID: 5130364, Via: "youtube", ViaID: "r42ebLZ0EGw",
+		Title: "YouTube 动态帖", SanitizedBody: "这是一段简介", Authorized: true,
+		PublishedAt: "2026-12-21 00:31:31", PermanentURL: "https://kisui-shio.bitfan.id/feed/5130364",
+		ImageURL: "https://i.ytimg.com/vi/r42ebLZ0EGw/hqdefault.jpg",
+	}
+	local := map[string]string{"https://i.ytimg.com/vi/r42ebLZ0EGw/hqdefault.jpg": "cover.jpg"}
+	got := renderArticle(a, 1, local, articleNav{})
+	if !strings.Contains(got, `class="yt-jump"`) {
+		t.Fatalf("缺少 YouTube 跳转链接: %s", got)
+	}
+	if !strings.Contains(got, "https://www.youtube.com/watch?v=r42ebLZ0EGw") {
+		t.Fatalf("跳转链接地址不对: %s", got)
+	}
+	if !strings.Contains(got, "这是一段简介") || !strings.Contains(got, "cover.jpg") {
+		t.Fatalf("简介或封面未渲染: %s", got)
+	}
+	if strings.Contains(got, "<iframe") || strings.Contains(got, "<video") {
+		t.Fatalf("不应嵌入视频播放器: %s", got)
+	}
+}
+
+func TestIsYouTubeVia(t *testing.T) {
+	for _, v := range []string{"youtube", "YouTube", " youtube "} {
+		if !isYouTubeVia(v) {
+			t.Errorf("应识别为 YouTube: %q", v)
+		}
+	}
+	for _, v := range []string{"", "bitfan_club", "bitfan_pro"} {
+		if isYouTubeVia(v) {
+			t.Errorf("不应识别为 YouTube: %q", v)
+		}
+	}
+}
+
+func TestExportYouTubePageAndTabs(t *testing.T) {
+	openTempDB(t)
+	root := t.TempDir()
+	owner := &dal.Owner{Code: "o", Name: "测试FC", DirName: "fc"}
+	if err := dal.SaveOwner(owner); err != nil {
+		t.Fatalf("SaveOwner: %v", err)
+	}
+	if err := dal.SaveArticles([]dal.Article{
+		{ID: 1, OwnerCode: "o", Via: "bitfan_club", Title: "普通記事", Authorized: true, PublishedAt: "2026-12-20 10:00:00", PublishedUnix: 100},
+		{ID: 2, OwnerCode: "o", Via: "youtube", ViaID: "vid123", Title: "YouTube 动态", SanitizedBody: "这是一段简介",
+			Authorized: true, LikeCount: 9, PublishedAt: "2026-12-21 10:00:00", PublishedUnix: 200,
+			PermanentURL: "https://x.bitfan.id/feed/2"},
+	}); err != nil {
+		t.Fatalf("SaveArticles: %v", err)
+	}
+	if err := dal.SaveBroadcasting(&dal.Broadcasting{
+		ID: 10, OwnerCode: "o", Title: "测试直播", Status: "ended", Authorized: true,
+		ActualStartDatetime: "2026-12-21T22:00:00+09:00",
+	}); err != nil {
+		t.Fatalf("SaveBroadcasting: %v", err)
+	}
+	s := &Syncer{Downloader: &Downloader{Root: root}}
+	if err := s.exportArticles(owner); err != nil {
+		t.Fatalf("exportArticles: %v", err)
+	}
+	if err := s.ExportLive(owner); err != nil {
+		t.Fatalf("ExportLive: %v", err)
+	}
+
+	read := func(rel string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, "fc", rel))
+		if err != nil {
+			t.Fatalf("读取 %s 失败: %v", rel, err)
+		}
+		return string(data)
+	}
+	yt := read(filepath.Join("youtube", "index.html"))
+	for _, want := range []string{"YouTube 动态", "这是一段简介", "https://www.youtube.com/watch?v=vid123", `class="yt-badge"`, "../articles/"} {
+		if !strings.Contains(yt, want) {
+			t.Errorf("YouTube 页缺少 %q:/n%s", want, yt)
+		}
+	}
+	if strings.Contains(yt, "普通記事") {
+		t.Errorf("YouTube 页不应包含普通記事:\n%s", yt)
+	}
+	art := read(filepath.Join("articles", "index.html"))
+	for _, want := range []string{`href="../youtube/index.html"`, `href="../live/index.html"`, `<span class="active">記事</span>`} {
+		if !strings.Contains(art, want) {
+			t.Errorf("記事列表页缺少 %q:/n%s", want, art)
+		}
+	}
+	live := read(filepath.Join("live", "index.html"))
+	for _, want := range []string{`href="../articles/index.html"`, `href="../youtube/index.html"`, `<span class="active">直播</span>`} {
+		if !strings.Contains(live, want) {
+			t.Errorf("直播页缺少 %q:/n%s", want, live)
+		}
+	}
+}

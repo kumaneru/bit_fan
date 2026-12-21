@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,6 +72,9 @@ func (s *Syncer) exportArticles(owner *dal.Owner) error {
 		entries[l], entries[r] = entries[r], entries[l]
 	}
 	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(renderIndex(owner, entries)), 0o644); err != nil {
+		return err
+	}
+	if err := s.exportYouTubeIndex(owner, articles, names, locals); err != nil {
 		return err
 	}
 	if removed := removeStaleArticleHTML(dir, current); removed > 0 {
@@ -280,7 +284,31 @@ ul.list li.locked>a{color:#8c959f}
 .artnav .txt{min-width:0}
 .artnav .lbl{display:block;font-size:.72rem;color:#57606a;margin-bottom:2px}
 .artnav .ttl{display:block;font-size:.88rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-@media (prefers-color-scheme:dark){body{background:#0d1117;color:#e6edf3}.meta,.scope,.note{color:#9198a1}.note{background:#161b22;border-left-color:#30363d}.warn{color:#e3b341;background:#2d2610;border-left-color:#9e6a03}.tag{background:#13233a;color:#58a6ff}.lock{background:#3d1518;color:#ff7b72}.meta a{color:#58a6ff}ul.list li{border-bottom-color:#21262d}.artnav{border-top-color:#21262d}.artnav a{background:#161b22;border-color:#30363d}.artnav a:hover{background:#21262d;border-color:#484f58}.artnav .arrow,.artnav .lbl{color:#9198a1}.artnav .thumb{background:#21262d}}`
+@media (prefers-color-scheme:dark){body{background:#0d1117;color:#e6edf3}.meta,.scope,.note{color:#9198a1}.note{background:#161b22;border-left-color:#30363d}.warn{color:#e3b341;background:#2d2610;border-left-color:#9e6a03}.tag{background:#13233a;color:#58a6ff}.lock{background:#3d1518;color:#ff7b72}.meta a{color:#58a6ff}ul.list li{border-bottom-color:#21262d}.artnav{border-top-color:#21262d}.artnav a{background:#161b22;border-color:#30363d}.artnav a:hover{background:#21262d;border-color:#484f58}.artnav .arrow,.artnav .lbl{color:#9198a1}.artnav .thumb{background:#21262d}}
+.yt-jump{margin:24px 0 8px;text-align:center}
+.yt-jump a{display:inline-block;max-width:100%;padding:12px 22px;border-radius:999px;background:#f00;color:#fff;text-decoration:none;font-weight:700;word-break:break-all;box-sizing:border-box}
+.yt-jump a:hover{background:#c00}
+.tabs{display:flex;gap:4px;margin:10px 0 12px;border-bottom:1px solid #d0d7de}
+.tabs a,.tabs span{display:inline-block;padding:6px 14px;text-decoration:none;color:#57606a;border-bottom:2px solid transparent;margin-bottom:-1px;font-size:.95rem}
+.tabs a:hover{color:#0969da}
+.tabs .active{color:#1f2328;font-weight:700;border-bottom-color:#0969da}
+.yt-feed{display:flex;flex-direction:column;gap:18px;margin-top:16px}
+.yt-card{border:1px solid #d0d7de;border-radius:10px;overflow:hidden;background:#fff}
+.yt-thumb{display:block;position:relative;background:#000;aspect-ratio:16/9;overflow:hidden}
+.yt-thumb img{display:block;width:100%;height:100%;object-fit:cover;border-radius:0;margin:0}
+.yt-info{padding:12px 14px 14px}
+.yt-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}
+.yt-head .meta{margin:0}
+.yt-badge{display:inline-block;background:#f00;color:#fff;font-size:.72rem;font-weight:700;padding:1px 7px;border-radius:4px}
+.yt-card h2{font-size:1.08rem;line-height:1.45;margin:2px 0 6px}
+.yt-card h2 a{color:inherit;text-decoration:none}
+.yt-card h2 a:hover{text-decoration:underline}
+.yt-desc{color:#57606a;font-size:.9rem;margin:0 0 10px;white-space:pre-wrap;word-break:break-word}
+.yt-actions{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:0}
+.yt-go{display:inline-block;padding:8px 16px;border-radius:999px;background:#f00;color:#fff;text-decoration:none;font-weight:700}
+.yt-go:hover{background:#c00}
+.yt-more{font-size:.88rem}
+@media (prefers-color-scheme:dark){.tabs{border-bottom-color:#21262d}.tabs a,.tabs span{color:#9198a1}.tabs .active{color:#e6edf3;border-bottom-color:#58a6ff}.yt-card{background:#161b22;border-color:#30363d}.yt-desc{color:#9198a1}.yt-more{color:#58a6ff}}`
 
 func htmlPage(title, body string) string {
 	return "<!DOCTYPE html>\n<html lang=\"ja\">\n<head>\n<meta charset=\"utf-8\">\n" +
@@ -314,8 +342,147 @@ func renderArticle(a *dal.Article, no int, local map[string]string, nav articleN
 		b.WriteString("<figure><img src=\"" + html.EscapeString(rel) + "\" alt=\"\"></figure>\n")
 	}
 	b.WriteString("<div class=\"body\">\n" + articleBodyHTML(a, local) + "</div>\n")
+	if isYouTubeVia(a.Via) {
+		b.WriteString(renderYouTubeJump(a))
+	}
 	b.WriteString(renderArticleNav(nav))
 	return htmlPage(title, b.String())
+}
+
+// isYouTubeVia 判断条目是否为 Bitfan 从 YouTube 关联生成的动态帖（/feed/）。
+func isYouTubeVia(via string) bool {
+	return strings.EqualFold(strings.TrimSpace(via), "youtube")
+}
+
+// youtubeWatchURL 返回条目的 YouTube 观看地址（优先用 via_id 拼官方 watch 链接）。
+func youtubeWatchURL(a *dal.Article) string {
+	if id := strings.TrimSpace(a.ViaID); id != "" {
+		return "https://www.youtube.com/watch?v=" + url.QueryEscape(id)
+	}
+	return strings.TrimSpace(a.PermanentURL)
+}
+
+// renderYouTubeJump 渲染 YouTube 动态帖底部的醒目跳转链接（不下载视频本体）。
+func renderYouTubeJump(a *dal.Article) string {
+	target := youtubeWatchURL(a)
+	if target == "" {
+		return ""
+	}
+	return "<p class=\"yt-jump\"><a href=\"" + html.EscapeString(target) +
+		"\" target=\"_blank\" rel=\"noreferrer\">▶ 在 YouTube 打开这个视频：" +
+		html.EscapeString(target) + "</a></p>\n"
+}
+
+// ownerPageTabs 生成「記事 / YouTube / 直播」三个页面之间的切换标签。
+// 只有本地确实存在对应页面（有内容可导出）时才显示该标签。
+func ownerPageTabs(owner *dal.Owner, current string) string {
+	var articles, youtube, live int64
+	db := dal.DB()
+	if db == nil {
+		return ""
+	}
+	db.Model(&dal.Article{}).Where("owner_code = ?", owner.Code).Count(&articles)
+	db.Model(&dal.Article{}).Where("owner_code = ? AND LOWER(via) = ?", owner.Code, "youtube").Count(&youtube)
+	db.Model(&dal.Broadcasting{}).Where("owner_code = ?", owner.Code).Count(&live)
+	type tab struct {
+		key, label, href string
+		ok               bool
+	}
+	tabs := []tab{
+		{"articles", "記事", "../articles/index.html", articles > 0},
+		{"youtube", "YouTube", "../youtube/index.html", youtube > 0},
+		{"live", "直播", "../live/index.html", live > 0},
+	}
+	shown := 0
+	for _, t := range tabs {
+		if t.ok {
+			shown++
+		}
+	}
+	if shown == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("<nav class=\"tabs\">")
+	for _, t := range tabs {
+		if !t.ok {
+			continue
+		}
+		if t.key == current {
+			b.WriteString("<span class=\"active\">" + t.label + "</span>")
+		} else {
+			b.WriteString("<a href=\"" + t.href + "\">" + t.label + "</a>")
+		}
+	}
+	b.WriteString("</nav>\n")
+	return b.String()
+}
+
+// exportYouTubeIndex 生成单独的 YouTube 动态页（卡片流）：列出全部 via=youtube 的条目，
+// 点击封面/标题进入本地記事详情，卡片下方有醒目的 YouTube 跳转链接；不下载视频本体。
+func (s *Syncer) exportYouTubeIndex(owner *dal.Owner, articles []dal.Article, names []string, locals []map[string]string) error {
+	var idxs []int
+	for i := range articles {
+		if isYouTubeVia(articles[i].Via) {
+			idxs = append(idxs, i)
+		}
+	}
+	if len(idxs) == 0 {
+		return nil
+	}
+	dir := filepath.Join(s.mediaRoot(), owner.DirName, "youtube")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	var b strings.Builder
+	b.WriteString("<h1>" + html.EscapeString(owner.Name) + "</h1>\n")
+	b.WriteString(ownerPageTabs(owner, "youtube"))
+	b.WriteString("<p class=\"meta\">YouTube 动态 " + strconv.Itoa(len(idxs)) + " 条 · 视频不下载，点封面或标题看本地详情，点红色按钮跳转 YouTube</p>\n")
+	b.WriteString("<div class=\"yt-feed\">\n")
+	// articles 按发布时间从旧到新；卡片流按最新在前展示。
+	for k := len(idxs) - 1; k >= 0; k-- {
+		i := idxs[k]
+		a := &articles[i]
+		title := strings.TrimSpace(a.Title)
+		if title == "" {
+			title = fmt.Sprintf("YouTube 动态 %d", a.ID)
+		}
+		detailHref := "../articles/" + url.PathEscape(names[i])
+		watch := youtubeWatchURL(a)
+		poster := ""
+		if rel, ok := locals[i][utils.URLKey(a.ImageURL)]; ok {
+			poster = "../articles/" + rel
+		} else if strings.TrimSpace(a.ImageURL) != "" {
+			poster = strings.TrimSpace(a.ImageURL)
+		}
+		desc := strings.Join(strings.Fields(a.SanitizedBody), " ")
+		desc = truncate(desc, 160)
+
+		b.WriteString("<article class=\"yt-card\">\n")
+		if poster != "" {
+			b.WriteString("<a class=\"yt-thumb\" href=\"" + html.EscapeString(detailHref) +
+				"\"><img src=\"" + html.EscapeString(poster) + "\" alt=\"\" loading=\"lazy\"></a>\n")
+		}
+		b.WriteString("<div class=\"yt-info\">\n<div class=\"yt-head\"><span class=\"yt-badge\">YouTube</span><span class=\"meta\">" +
+			html.EscapeString(articleTimeText(a)) + " JST")
+		if a.LikeCount > 0 {
+			b.WriteString(" · ♥ " + strconv.FormatInt(a.LikeCount, 10))
+		}
+		b.WriteString("</span></div>\n")
+		b.WriteString("<h2><a href=\"" + html.EscapeString(detailHref) + "\">" + html.EscapeString(title) + "</a></h2>\n")
+		if desc != "" {
+			b.WriteString("<p class=\"yt-desc\">" + html.EscapeString(desc) + "</p>\n")
+		}
+		b.WriteString("<p class=\"yt-actions\">")
+		if watch != "" {
+			b.WriteString("<a class=\"yt-go\" href=\"" + html.EscapeString(watch) +
+				"\" target=\"_blank\" rel=\"noreferrer\">▶ 在 YouTube 打开</a>")
+		}
+		b.WriteString("<a class=\"yt-more\" href=\"" + html.EscapeString(detailHref) + "\">本地详情 →</a></p>\n")
+		b.WriteString("</div>\n</article>\n")
+	}
+	b.WriteString("</div>\n")
+	return os.WriteFile(filepath.Join(dir, "index.html"), []byte(htmlPage(owner.Name+" YouTube", b.String())), 0o644)
 }
 
 // renderArticleNav 渲染同分类内的上一篇 / 下一篇（复刻原文的 New articles / Old posts）。
@@ -410,6 +577,7 @@ func renderIndex(owner *dal.Owner, entries []indexEntry) string {
 	}
 	var b strings.Builder
 	b.WriteString("<h1>" + html.EscapeString(owner.Name) + "</h1>\n")
+	b.WriteString(ownerPageTabs(owner, "articles"))
 	b.WriteString("<p class=\"meta\">記事 " + fmt.Sprint(len(entries)) + " 篇")
 	if locked > 0 {
 		b.WriteString(" · <span class=\"lock\">⚠ " + fmt.Sprint(locked) + " 篇需要更高会员等级</span>")

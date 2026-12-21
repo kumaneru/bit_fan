@@ -583,13 +583,11 @@ func (s *Syncer) ExportLive(owner *dal.Owner) error {
 
 	keep := map[string]bool{"index.html": true}
 	var b strings.Builder
-	b.WriteString("<h1>" + html.EscapeString(owner.Name) + " · 直播</h1>\n")
+	b.WriteString("<h1>" + html.EscapeString(owner.Name) + "</h1>\n")
+	b.WriteString(ownerPageTabs(owner, "live"))
 	b.WriteString("<p class=\"meta\">直播 " + strconv.Itoa(len(list)) + " 场")
 	if utils.FileExists(filepath.Join(s.Downloader.Root, owner.DirName, "chatrooms", "index.html")) {
 		b.WriteString(" · <a href=\"../chatrooms/index.html\">聊天室</a>")
-	}
-	if utils.FileExists(filepath.Join(s.Downloader.Root, owner.DirName, "articles", "index.html")) {
-		b.WriteString(" · <a href=\"../articles/index.html\">記事</a>")
 	}
 	b.WriteString("</p>\n<ul class=\"list\">\n")
 
