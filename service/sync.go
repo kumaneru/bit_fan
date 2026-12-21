@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -95,13 +96,18 @@ func (s *Syncer) Run() error {
 	config.Sess.UserID = fmt.Sprintf("%d", user.ID)
 	config.Sess.Nickname = user.Nickname
 	_ = config.SaveSession()
-	s.logf("当前用户: %s (%s)  代理: %s", user.Nickname, user.ScreenName, config.ProxyDesc())
+	// live 后续轮次只输出有更新的站点明细，重复的固定抬头不刷屏。
+	if !s.Incremental {
+		s.logf("当前用户: %s (%s)  代理: %s", user.Nickname, user.ScreenName, config.ProxyDesc())
+	}
 
 	owners, err := s.Client.AllFollows()
 	if err != nil {
 		return fmt.Errorf("获取关注列表失败: %w", err)
 	}
-	s.logf("关注站点 %d 个", len(owners))
+	if !s.Incremental {
+		s.logf("关注站点 %d 个", len(owners))
+	}
 
 	for _, fo := range owners {
 		if err := s.syncOwner(fo); err != nil {
@@ -121,7 +127,9 @@ func (s *Syncer) Run() error {
 		s.logf("媒体: 新下载 %d / 已存在跳过 %d / 失败 %d / fc主副本 %d",
 			s.Downloader.Stats.Downloaded, s.Downloader.Stats.Skipped,
 			s.Downloader.Stats.Failed, s.Downloader.Stats.OwnerCopy)
-		s.logf("媒体目录: %s", s.Downloader.Root)
+		if !s.Incremental {
+			s.logf("媒体目录: %s", s.Downloader.Root)
+		}
 		if err := s.exportAll(); err != nil {
 			s.logf("[warn] 导出页面失败: %v", err)
 		}
@@ -205,6 +213,47 @@ func (s *Syncer) syncOwner(fo bitfan.Owner) error {
 	// 目录名保持稳定：已存在则沿用，避免每次同步换目录。
 	owner.DirName = s.ensureOwnerDirName(owner)
 
+	// live 后续轮次（Incremental）：该站点的日志先攒起来，确认有新内容才整段输出；
+	// 没有更新的站点不打印（[warn] / [note] 仍照常保留）。首轮与单次同步直接输出。
+	if s.Incremental {
+		before := s.Summary
+		downloadedBefore := 0
+		if s.Downloader != nil {
+			downloadedBefore = s.Downloader.Stats.Downloaded
+		}
+		var ownerBuf bytes.Buffer
+		buffered := func(format string, args ...any) {
+			fmt.Fprintf(&ownerBuf, format+"\n", args...)
+		}
+		prevLog := s.Log
+		var prevDlLog func(format string, args ...any)
+		s.Log = buffered
+		if s.Downloader != nil {
+			prevDlLog = s.Downloader.Log
+			s.Downloader.Log = buffered
+		}
+		defer func() {
+			s.Log = prevLog
+			if s.Downloader != nil {
+				s.Downloader.Log = prevDlLog
+			}
+			changed := s.ownerChanged(before, downloadedBefore)
+			for _, line := range strings.Split(ownerBuf.String(), "\n") {
+				if line == "" {
+					continue
+				}
+				if !changed && !strings.Contains(line, "[warn]") && !strings.Contains(line, "[note]") {
+					continue
+				}
+				if prevLog != nil {
+					prevLog("%s", line)
+				} else {
+					fmt.Println(line)
+				}
+			}
+		}()
+	}
+
 	// 会员状态
 	if ms, err := s.Client.Membership(fo.Code); err == nil {
 		if b, err := json.Marshal(ms); err == nil {
@@ -250,6 +299,15 @@ func (s *Syncer) syncOwner(fo bitfan.Owner) error {
 	s.syncChatrooms(owner)
 	s.syncBroadcastings(owner)
 	return nil
+}
+
+// ownerChanged 判断该站点本轮是否有新增内容或新下载的媒体（用于 live 后续轮次过滤日志）。
+func (s *Syncer) ownerChanged(before Summary, downloadedBefore int) bool {
+	return s.Summary.NewArticles > before.NewArticles ||
+		s.Summary.NewContents > before.NewContents ||
+		s.Summary.UpgradedCourses > before.UpgradedCourses ||
+		s.Summary.UnlockedArticles > before.UnlockedArticles ||
+		(s.Downloader != nil && s.Downloader.Stats.Downloaded > downloadedBefore)
 }
 
 // trackMembership 把「我已加入的会员等级」快照存进 sync_state，并与上次对比，
@@ -371,6 +429,7 @@ var reImgSrc = regexp.MustCompile(`(?i)<img[^>]+src=["']([^"']+)["']`)
 // syncArticles 同步記事并下载配图。
 func (s *Syncer) syncArticles(owner *dal.Owner) {
 	limit := config.Sync.ArticleLimit
+	newBefore := s.Summary.NewArticles
 	s.progressf("\r  記事：获取列表…                              ")
 	resp, err := s.Client.OwnerContents(owner.Code, limit)
 	if err != nil || len(resp.Contents) == 0 {
@@ -388,7 +447,9 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 	}
 	if len(resp.Contents) == 0 {
 		s.progressf("\r                                                            \r")
-		s.logf("  記事 0 条")
+		if !s.Incremental {
+			s.logf("  記事 0 条")
+		}
 		return
 	}
 	// 列表已到手，清掉「获取列表…」这行；后面若抓网页会重新刷进度。
@@ -577,7 +638,9 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 	}
 	// 清掉可能残留的进度行（列表检查 / 配图），再打汇总。
 	s.progressf("\r                                                            \r")
-	s.logf("  記事 %d 条（新增 %d，未授权跳过配图 %d 条）", len(rows), s.Summary.NewArticles, skipped)
+	if !s.Incremental || s.Summary.NewArticles > newBefore || unlocked > 0 || kept > 0 {
+		s.logf("  記事 %d 条（新增 %d，未授权跳过配图 %d 条）", len(rows), s.Summary.NewArticles, skipped)
+	}
 	if unlocked > 0 {
 		s.logf("  [note] 新解锁 %d 篇原本无法查看的記事（会员等级提升）", unlocked)
 	}
@@ -724,7 +787,9 @@ func (s *Syncer) syncChatrooms(owner *dal.Owner) {
 		return
 	}
 	if len(rooms) == 0 {
-		s.logf("  聊天室 0 个")
+		if !s.Incremental {
+			s.logf("  聊天室 0 个")
+		}
 		return
 	}
 
@@ -744,24 +809,37 @@ func (s *Syncer) syncChatrooms(owner *dal.Owner) {
 
 		if !room.Authorized {
 			s.Summary.SkippedRooms++
-			s.logf("  - 聊天室 %s (id=%d) 未授权，跳过", room.Name, room.ID)
+			if !s.Incremental {
+				s.logf("  - 聊天室 %s (id=%d) 未授权，跳过", room.Name, room.ID)
+			}
 			continue
 		}
 
 		if room.SkipChats {
-			s.logf("  - 聊天室 %s (id=%d) 设为不拉取聊天记录，跳过", room.Name, room.ID)
+			if !s.Incremental {
+				s.logf("  - 聊天室 %s (id=%d) 设为不拉取聊天记录，跳过", room.Name, room.ID)
+			}
 			continue
 		}
 
-		s.logf("  - 聊天室 %s (id=%d, 未读 %d) 同步中 ...", room.Name, room.ID, room.UnreadCount)
+		if !s.Incremental {
+			s.logf("  - 聊天室 %s (id=%d, 未读 %d) 同步中 ...", room.Name, room.ID, room.UnreadCount)
+		}
 		newCount, ownerNewCount, err := s.syncRoomChats(owner, room)
 		if err != nil {
-			s.logf("    [warn] 同步聊天失败: %v", err)
+			s.logf("  [warn] 聊天室 %s (id=%d) 同步失败: %v", room.Name, room.ID, err)
 			continue
 		}
 		s.Summary.NewContents += newCount
 		s.retryFailedChatMedia(owner, room)
 		s.backfillOwnerImages(owner, room)
+		// live 后续轮次只打印有新消息的聊天室。
+		if s.Incremental && newCount == 0 {
+			continue
+		}
+		if s.Incremental {
+			s.logf("  - 聊天室 %s (id=%d, 未读 %d)", room.Name, room.ID, room.UnreadCount)
+		}
 		minID, maxID, _ := dal.ContentIDRange(room.ID)
 		s.logf("    新增消息内容 %d 条，本地共 %d 条（content id %d ~ %d）",
 			newCount, dal.CountContents(room.ID), minID, maxID)
@@ -896,7 +974,7 @@ func (s *Syncer) syncBroadcastings(owner *dal.Owner) {
 		}
 	}
 	s.progressf("\r                                                                        \r")
-	if saved > 0 {
+	if saved > 0 && !s.Incremental {
 		s.logf("  直播 %d 场", saved)
 	}
 }
