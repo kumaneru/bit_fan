@@ -68,6 +68,9 @@ func TestPersistChatsOwnerOnly(t *testing.T) {
 	if res.NewContents != 3 {
 		t.Fatalf("应新增 fc 主 + 2 条本人内容共 3 条，得到 %d", res.NewContents)
 	}
+	if res.NewOwnerContents != 1 {
+		t.Fatalf("应记录 fc 主新发言 1 条，得到 %d", res.NewOwnerContents)
+	}
 	if res.MinID != 1000 || res.MaxID != 1150 || res.MinChatID != 100 || res.MaxChatID != 115 {
 		t.Fatalf("翻页范围应覆盖整页所有消息: %+v", res)
 	}
@@ -105,8 +108,8 @@ func TestPersistChatsOwnerOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("第二次 persistChats: %v", err)
 	}
-	if res2.NewContents != 0 {
-		t.Fatalf("重复同步不应再计新增，得到 %d", res2.NewContents)
+	if res2.NewContents != 0 || res2.NewOwnerContents != 0 {
+		t.Fatalf("重复同步不应再计新增，得到 contents=%d owner=%d", res2.NewContents, res2.NewOwnerContents)
 	}
 }
 
@@ -128,6 +131,9 @@ func TestPersistChatsAllMembers(t *testing.T) {
 	}
 	if res.NewContents != 4 {
 		t.Fatalf("关闭 owner_only 应新增 4 条，得到 %d", res.NewContents)
+	}
+	if res.NewOwnerContents != 1 {
+		t.Fatalf("应记录 fc 主新发言 1 条，得到 %d", res.NewOwnerContents)
 	}
 	if n := dal.CountContents(room.ID); n != 4 {
 		t.Fatalf("chat_contents 应有 4 条，得到 %d", n)

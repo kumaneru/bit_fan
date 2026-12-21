@@ -17,11 +17,12 @@ import (
 
 // chatPersistResult 是一次落库的结果。
 type chatPersistResult struct {
-	NewContents int
-	MinID       int64
-	MaxID       int64
-	MinChatID   int64
-	MaxChatID   int64
+	NewContents      int
+	NewOwnerContents int
+	MinID            int64
+	MaxID            int64
+	MinChatID        int64
+	MaxChatID        int64
 }
 
 // syncRoomChats 同步一个聊天室的全部消息。
@@ -31,20 +32,21 @@ type chatPersistResult struct {
 //   - 向前（更新）：exclude=true, max_index=N, since_index=0，游标 = 上一页最大 content id；
 //   - 向后（更旧）：exclude=true, max_index=0, since_index=N，游标 = 上一页最小 content id；
 //   - 游标必须是 chat_contents[].id，用 chat id 会跳过大段历史。
-func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error) {
+func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, int, error) {
 	pageSize := config.Sync.ChatPageSize
 	maxPages := config.Sync.MaxChatPages
 	delay := time.Duration(config.Sync.PageDelayMS) * time.Millisecond
 
 	slug := owner.StockCode
 	if slug == "" {
-		return 0, fmt.Errorf("站点 %s 缺少 stock.code，无法拉取聊天", owner.Name)
+		return 0, 0, fmt.Errorf("站点 %s 缺少 stock.code，无法拉取聊天", owner.Name)
 	}
 
 	// 不管中途正常结束还是报错，都把进度行擦掉，后面的日志不会接在半截进度后面。
 	defer s.progressf("\r%*s\r", 120, "")
 
 	totalNew := 0
+	totalOwnerNew := 0
 	pages := 0
 
 	// 本地已同步范围用聊天室记录里的游标，而不是 chat_contents 的范围：
@@ -54,7 +56,7 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 	if preMin == 0 || preMax == 0 {
 		dbMin, dbMax, err := dal.ContentIDRange(room.ID)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if dbMax > 0 {
 			if preMin == 0 || (dbMin > 0 && dbMin < preMin) {
@@ -91,16 +93,17 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 	// 1) 最新一页（不带游标）
 	tailChats, tailMeta, err := fetch(bitfan.ChatsQuery{RoomID: room.ID})
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	lastChatID := int64(0)
 	tailMinChatID := int64(0)
 	if len(tailChats) > 0 {
 		res, err := s.persistChats(owner, room, tailChats)
 		if err != nil {
-			return totalNew, err
+			return totalNew, totalOwnerNew, err
 		}
 		totalNew += res.NewContents
+		totalOwnerNew += res.NewOwnerContents
 		lastChatID = res.MaxChatID
 		tailMinChatID = res.MinChatID
 		mergeBounds(res.MinID, res.MaxID)
@@ -118,22 +121,23 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 				MaxIndex: pageSize, SinceIndex: 0,
 			})
 			if err != nil {
-				return totalNew, err
+				return totalNew, totalOwnerNew, err
 			}
 			if len(chats) == 0 {
 				// 空页不等于「已经追到最新」：meta.latest_id（chat 编号）还大于本地见到的最新 chat，
 				// 说明分页提前断了或中间消息缺失；保留断点报错，不能静默当成同步完成。
 				if meta != nil && meta.LatestID > 0 && lastChatID > 0 && lastChatID < meta.LatestID {
-					return totalNew, fmt.Errorf("聊天室 %s 向前翻页提前返回空页（本地最新 chat %d < latest_id %d），保留断点重试",
+					return totalNew, totalOwnerNew, fmt.Errorf("聊天室 %s 向前翻页提前返回空页（本地最新 chat %d < latest_id %d），保留断点重试",
 						room.Name, lastChatID, meta.LatestID)
 				}
 				break
 			}
 			res, err := s.persistChats(owner, room, chats)
 			if err != nil {
-				return totalNew, err
+				return totalNew, totalOwnerNew, err
 			}
 			totalNew += res.NewContents
+			totalOwnerNew += res.NewOwnerContents
 			newPages++
 			mergeBounds(res.MinID, res.MaxID)
 			if res.MaxChatID > lastChatID {
@@ -144,7 +148,7 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 			s.progressf("\r    聊天室 %s 取新消息 content %d → %d · 第 %d 页",
 				shortTitle(room.Name), preMax, res.MaxID, newPages)
 			if res.MaxID <= cursor {
-				return totalNew, fmt.Errorf("聊天室 %s 向前翻页没有推进（content %d），保留断点重试", room.Name, cursor)
+				return totalNew, totalOwnerNew, fmt.Errorf("聊天室 %s 向前翻页没有推进（content %d），保留断点重试", room.Name, cursor)
 			}
 			cursor = res.MaxID
 			if len(chats) < pageSize {
@@ -198,14 +202,14 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 				MaxIndex: 0, SinceIndex: pageSize,
 			})
 			if err != nil {
-				return totalNew, err
+				return totalNew, totalOwnerNew, err
 			}
 			if len(chats) == 0 {
 				// 正常回溯会在包含最老消息的那一页命中 MinChatID <= oldest_id 结束。
 				// 没到 oldest 却返回空页 = 分页提前断了（或服务端删了旧消息），
 				// 不能当成「历史已完整」；报错保留断点，也不会写回填完成标记。
 				if oldestChatID > 0 && (lastMinChatID == 0 || lastMinChatID > oldestChatID) {
-					return totalNew, fmt.Errorf("聊天室 %s 历史回溯提前返回空页（最小 chat %d > oldest_id %d），保留断点重试",
+					return totalNew, totalOwnerNew, fmt.Errorf("聊天室 %s 历史回溯提前返回空页（最小 chat %d > oldest_id %d），保留断点重试",
 						room.Name, lastMinChatID, oldestChatID)
 				}
 				reachedOldest = true
@@ -213,9 +217,10 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 			}
 			res, err := s.persistChats(owner, room, chats)
 			if err != nil {
-				return totalNew, err
+				return totalNew, totalOwnerNew, err
 			}
 			totalNew += res.NewContents
+			totalOwnerNew += res.NewOwnerContents
 			backPages++
 			mergeBounds(res.MinID, res.MaxID)
 			if lastMinChatID == 0 || res.MinChatID < lastMinChatID {
@@ -227,7 +232,7 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 				oldestChatID = meta.OldestID
 			}
 			if res.MinID >= cursor {
-				return totalNew, fmt.Errorf("聊天室 %s 历史回溯没有推进（content %d），保留断点重试", room.Name, cursor)
+				return totalNew, totalOwnerNew, fmt.Errorf("聊天室 %s 历史回溯没有推进（content %d），保留断点重试", room.Name, cursor)
 			}
 			cursor = res.MinID
 			// 已经翻到房间最老的一条
@@ -260,9 +265,9 @@ func (s *Syncer) syncRoomChats(owner *dal.Owner, room *dal.ChatRoom) (int, error
 	room.MaxContentID = syncedMax
 	room.SyncedAt = dal.Now()
 	if err := dal.SaveChatRoom(room); err != nil {
-		return totalNew, err
+		return totalNew, totalOwnerNew, err
 	}
-	return totalNew, nil
+	return totalNew, totalOwnerNew, nil
 }
 
 // ownerOnlyFillKey 是 owner_only 跳过普通成员消息的房间标记（1 = 需要关闭后补全历史）。
@@ -329,6 +334,7 @@ func (s *Syncer) persistChats(owner *dal.Owner, room *dal.ChatRoom, chats []bitf
 	rows := make([]dal.Chat, 0, len(chats))
 	contents := make([]dal.ChatContent, 0, len(chats))
 	ids := make([]int64, 0, len(chats))
+	ownerIDs := make([]int64, 0, len(chats))
 
 	for _, ch := range chats {
 		if ownerOnly && !ch.OwnerFlag && !isSelfChat(ch) {
@@ -363,6 +369,9 @@ func (s *Syncer) persistChats(owner *dal.Owner, room *dal.ChatRoom, chats []bitf
 				OwnerFlag: ch.OwnerFlag, RawJSON: string(cc.Raw),
 			})
 			ids = append(ids, cc.ID)
+			if ch.OwnerFlag {
+				ownerIDs = append(ownerIDs, cc.ID)
+			}
 		}
 	}
 
@@ -379,6 +388,11 @@ func (s *Syncer) persistChats(owner *dal.Owner, room *dal.ChatRoom, chats []bitf
 	for _, id := range ids {
 		if !existing[id] {
 			res.NewContents++
+		}
+	}
+	for _, id := range ownerIDs {
+		if !existing[id] {
+			res.NewOwnerContents++
 		}
 	}
 	if err := dal.SaveChats(rows, contents); err != nil {

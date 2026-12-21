@@ -754,7 +754,7 @@ func (s *Syncer) syncChatrooms(owner *dal.Owner) {
 		}
 
 		s.logf("  - 聊天室 %s (id=%d, 未读 %d) 同步中 ...", room.Name, room.ID, room.UnreadCount)
-		newCount, err := s.syncRoomChats(owner, room)
+		newCount, ownerNewCount, err := s.syncRoomChats(owner, room)
 		if err != nil {
 			s.logf("    [warn] 同步聊天失败: %v", err)
 			continue
@@ -765,6 +765,9 @@ func (s *Syncer) syncChatrooms(owner *dal.Owner) {
 		minID, maxID, _ := dal.ContentIDRange(room.ID)
 		s.logf("    新增消息内容 %d 条，本地共 %d 条（content id %d ~ %d）",
 			newCount, dal.CountContents(room.ID), minID, maxID)
+		if ownerNewCount > 0 {
+			s.logf("    [note] 本次拉取含 fc 主新发言 %d 条（聊天室 %s）", ownerNewCount, room.Name)
+		}
 	}
 }
 
