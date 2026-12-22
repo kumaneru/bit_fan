@@ -48,6 +48,10 @@ type Syncer struct {
 	// Summary 是本次同步的计数。
 	Summary Summary
 
+	// articlesChanged 记录 Incremental 轮次中本轮記事/会员权限有变化的站点，
+	// 用于只在記事确有更新时输出「記事 HTML N 份」提示。
+	articlesChanged map[string]bool
+
 	// AskChatRooms 在首次见到某站点的聊天室时调用（只传本地还没有记录的房间），
 	// 返回其中「不拉取聊天记录」的 room id 集合。为 nil 表示不询问，全部照旧拉取
 	// （保活模式与脚本调用就是这样，免得卡在等人输入）。
@@ -82,6 +86,7 @@ func (s *Syncer) progressf(format string, args ...any) {
 func (s *Syncer) Run() error {
 	s.Synced = nil
 	s.Summary = Summary{}
+	s.articlesChanged = nil
 	if s.Downloader != nil {
 		s.Downloader.Stats = MediaStats{}
 	}
@@ -236,6 +241,14 @@ func (s *Syncer) syncOwner(fo bitfan.Owner) error {
 			s.Log = prevLog
 			if s.Downloader != nil {
 				s.Downloader.Log = prevDlLog
+			}
+			if s.Summary.NewArticles > before.NewArticles ||
+				s.Summary.UpgradedCourses > before.UpgradedCourses ||
+				s.Summary.UnlockedArticles > before.UnlockedArticles {
+				if s.articlesChanged == nil {
+					s.articlesChanged = map[string]bool{}
+				}
+				s.articlesChanged[owner.Code] = true
 			}
 			changed := s.ownerChanged(before, downloadedBefore)
 			for _, line := range strings.Split(ownerBuf.String(), "\n") {

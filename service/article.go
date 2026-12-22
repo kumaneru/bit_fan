@@ -80,7 +80,9 @@ func (s *Syncer) exportArticles(owner *dal.Owner) error {
 	if removed := removeStaleArticleHTML(dir, current); removed > 0 {
 		s.logf("  清理旧記事 HTML %d 份", removed)
 	}
-	s.logf("  記事 HTML %d 份 → %s", len(entries), dir)
+	if !s.Incremental || s.articlesChanged[owner.Code] {
+		s.logf("  記事 HTML %d 份 → %s", len(entries), dir)
+	}
 	return nil
 }
 
