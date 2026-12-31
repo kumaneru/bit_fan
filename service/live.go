@@ -407,6 +407,10 @@ func fetchReplayAfterEnd(ctx context.Context, opts RecordOptions, b *bitfan.Broa
 	failures := 0
 	const maxReplayFailures = 5
 	for {
+		// Ctrl+C / 调用方取消后立即退出，不要再去请求回放或卡在等待里。
+		if ctx.Err() != nil {
+			return nil
+		}
 		detail, err := opts.Client.BroadcastingDetail(opts.Subdomain, b.URLToken)
 		if err != nil {
 			logf("[warn] 查询回放信息失败: %v", err)

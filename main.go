@@ -923,7 +923,12 @@ func cmdLive(args []string, gf globalFlags) error {
 
 		select {
 		case <-stop:
-			fmt.Println("\n收到退出信号，监控结束。")
+			fmt.Println("\n收到退出信号，正在停止录制并收尾 ...")
+			rec.Close()
+			if !rec.Wait(60 * time.Second) {
+				fmt.Println("[warn] 等待录制收尾超时，录制文件可能不完整")
+			}
+			fmt.Println("监控结束。")
 			return nil
 		case <-time.After(*interval):
 		}

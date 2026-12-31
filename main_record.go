@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -247,7 +248,9 @@ type autoRecorder struct {
 	gf      globalFlags
 	ctx     context.Context
 	cancel  context.CancelFunc
+	mu      sync.Mutex
 	running map[int64]bool
+	wg      sync.WaitGroup
 }
 
 func newAutoRecorder(gf globalFlags) *autoRecorder {
@@ -255,8 +258,23 @@ func newAutoRecorder(gf globalFlags) *autoRecorder {
 	return &autoRecorder{gf: gf, ctx: ctx, cancel: cancel, running: map[int64]bool{}}
 }
 
-// Close 停止所有录制。
+// Close 通知所有录制停止（ctx 取消）。
 func (a *autoRecorder) Close() { a.cancel() }
+
+// Wait 等正在进行的录制收尾（取空页面队列、补写 WebM 头等），超时返回 false。
+func (a *autoRecorder) Wait(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		a.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
 
 // Watch 额外开一个轻量轮询（默认 5 秒，由 live 的 --poll 控制），
 // 不必等同步间隔就能发现开播，尽量缩短「开播 → 开始录制」之间漏掉的时间
@@ -291,12 +309,21 @@ func (a *autoRecorder) Tick() {
 		return
 	}
 	for _, t := range targets {
+		a.mu.Lock()
 		if a.running[t.B.ID] {
+			a.mu.Unlock()
 			continue
 		}
 		a.running[t.B.ID] = true
+		a.wg.Add(1)
+		a.mu.Unlock()
 		go func(t onAirTarget) {
-			defer func() { a.running[t.B.ID] = false }()
+			defer a.wg.Done()
+			defer func() {
+				a.mu.Lock()
+				a.running[t.B.ID] = false
+				a.mu.Unlock()
+			}()
 			outcome, err := recordTarget(a.ctx, a.gf, t, false, a.gf.browser, 0, false)
 			if err != nil {
 				if a.ctx.Err() == nil {

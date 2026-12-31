@@ -656,13 +656,14 @@ func (s *Syncer) syncArticles(owner *dal.Owner) {
 	}
 	// 清掉可能残留的进度行（列表检查 / 配图），再打汇总。
 	s.progressf("\r                                                            \r")
-	if !s.Incremental || s.Summary.NewArticles > newBefore || unlocked > 0 || kept > 0 {
+	if !s.Incremental || s.Summary.NewArticles > newBefore || unlocked > 0 {
 		s.logf("  記事 %d 条（新增 %d，未授权跳过配图 %d 条）", len(rows), s.Summary.NewArticles, skipped)
 	}
 	if unlocked > 0 {
 		s.logf("  [note] 新解锁 %d 篇原本无法查看的記事（会员等级提升）", unlocked)
 	}
-	if kept > 0 {
+	// 会员降级后每轮都会沿用本地内容（kept > 0）；保活后续轮次不再重复提醒。
+	if kept > 0 && !s.Incremental {
 		s.logf("  [note] 会员等级下降：%d 篇已抓到的記事内容原样保留", kept)
 	}
 }

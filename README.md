@@ -123,7 +123,7 @@ owner_only: false                  # true = 聊天室只保存 fc 主与自己�
   会额外输出一行 `[note] 本次拉取含 fc 主新发言 N 条（聊天室 …）`；首轮和之后各轮都提示。
 - **省事**：本轮没有新内容时跳过全部 HTML 导出，不会每几分钟重写一遍页面；
   但检测到会员等级提升或記事被新解锁时会强制导出一次。
-- `Ctrl+C` 优雅退出。
+- `Ctrl+C` 优雅退出：先等正在进行的录制收尾（取空页面队列、回写 WebM / MKV 头），再退出。
 
 ## 直播录制
 
@@ -137,7 +137,8 @@ owner_only: false                  # true = 聊天室只保存 fc 主与自己�
 
 | 直播类型 | 录制方式 |
 |---|---|
-| 直播中 · Agora WebRTC（电台 `RadioBroadcasting` / 视频型 `AgoraBroadcasting`） | 用本机 **Edge / Chrome 无头模式**录制：注入登录 cookie，抓远端音视频轨，浏览器内编码，再由程序按 192 KiB 分块主动取回。视频场次录成 `webm`（VP8 + Opus），录完若本机有 ffmpeg 会无损重封装一次补上时长（否则进度条拖不动，但不影响播放）；纯音频场次录成 `m4a`（AAC），不做重封装 |
+| 直播中 · Agora WebRTC（视频型 `AgoraBroadcasting`） | 视频场次优先走 **编码直通（`RTCRtpScriptTransform`）**：用本机 **Edge / Chrome 无头模式**抓远端已编码帧（不经浏览器解码/二次编码），程序按 192 KiB 主动取回并在 Go 侧直接封装：VP8/VP9/AV1 + Opus 封成 `webm`，H.264 + Opus（Agora 常见协商结果，High/Baseline 等）封成 `mkv`（Matroska，自动提取 SPS/PPS 生成 avcC、Annex-B 转长度前缀），画质无损、CPU 更低。录完若本机有 ffmpeg 可再无损重封装补 Cues/Duration（没有也能正常播放与拖动）。注意 Agora 会对同一个 receiver 重复派发 `track` 事件，这与「`receiver.transform` 真被其它 SDK 占用」不同；只有后者、浏览器不支持、Worker 异常、遇到未知编码或迟迟收不到关键帧时才 **自动 fallback 到 MediaRecorder**（浏览器内编码 VP8/Opus，输出 `webm`） |
+| 直播中 · Agora WebRTC（电台 `RadioBroadcasting` 等纯音频） | 用本机 **Edge / Chrome 无头模式**抓远端音轨，MediaRecorder 编码，录成 `m4a`（AAC），不做重封装 |
 | 已下播 · 有回放（电台型） | 回放直链直接下载（失败自动重取新签名重试、可断点续传），**不依赖浏览器** |
 | 已下播 · 有回放（视频型） | 回放地址是 Vimeo 播放页，走 `yt-dlp` + `ffmpeg` 合并成 mp4（`replay` 同样适用） |
 
@@ -150,6 +151,7 @@ owner_only: false                  # true = 聊天室只保存 fc 主与自己�
   **回放补抓成功后会删掉直播那段录制**（内容重叠且更残缺）；回放拿不到时录制一定保留。
   想两者都留加 `record --keep-recording`；`live` 自动录制固定按默认 15 分钟等待，且不支持保留录制。
 - 录制期间不要关闭终端；`Ctrl+C` 会优雅收尾（等浏览器吐完最后一块再落盘）。
+  保活模式下按 `Ctrl+C` 会先等后台录制收尾（最多 60 秒）再退出。
 - 收尾时会自检一遍：分段序号有跳变、丢段或解码失败都会打印出来，便于判断文件是否完整。
 - 浏览器录制链路可用 `BITFAN_RECORD_E2E=1 go test ./recorder -run TestRecordPageTransport -v`
   在本机自查（用一张合成音视频的测试页，不需要真实直播）。
