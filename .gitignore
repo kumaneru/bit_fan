@@ -20,6 +20,8 @@
 # 源码与文档文件
 !/main.go
 !/main_record.go
+!/main_browser.go
+!/main_browser_test.go
 !/main_replay.go
 !/main_search.go
 !/main_chats.go

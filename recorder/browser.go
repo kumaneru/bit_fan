@@ -22,17 +22,25 @@ type browser struct {
 	Name string
 }
 
-// FindBrowser 查找本机已安装的 Chromium 内核浏览器（优先 Edge，其次 Chrome）。
-// 返回空字符串表示没找到。
-func FindBrowser() (path, name string) {
+// FindStandardBrowser 在常见安装路径里查找 Edge / Chrome（不查注册表）。
+// Windows 下用 ProgramFiles / LOCALAPPDATA 等环境变量拼接，兼容非 C 盘系统盘。
+func FindStandardBrowser() (path, name string) {
 	var cands []browser
 	switch runtime.GOOS {
 	case "windows":
+		pf := os.Getenv("ProgramFiles")
+		if pf == "" {
+			pf = `C:\Program Files`
+		}
+		pf86 := os.Getenv("ProgramFiles(x86)")
+		if pf86 == "" {
+			pf86 = `C:\Program Files (x86)`
+		}
 		cands = []browser{
-			{`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`, "Microsoft Edge"},
-			{`C:\Program Files\Microsoft\Edge\Application\msedge.exe`, "Microsoft Edge"},
-			{`C:\Program Files\Google\Chrome\Application\chrome.exe`, "Google Chrome"},
-			{`C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`, "Google Chrome"},
+			{filepath.Join(pf86, `Microsoft\Edge\Application\msedge.exe`), "Microsoft Edge"},
+			{filepath.Join(pf, `Microsoft\Edge\Application\msedge.exe`), "Microsoft Edge"},
+			{filepath.Join(pf, `Google\Chrome\Application\chrome.exe`), "Google Chrome"},
+			{filepath.Join(pf86, `Google\Chrome\Application\chrome.exe`), "Google Chrome"},
 		}
 		if la := os.Getenv("LOCALAPPDATA"); la != "" {
 			cands = append(cands,
@@ -56,11 +64,25 @@ func FindBrowser() (path, name string) {
 		}
 	}
 	for _, c := range cands {
-		if _, err := os.Stat(c.Path); err == nil {
+		if browserFileExists(c.Path) {
 			return c.Path, c.Name
 		}
 	}
 	return "", ""
+}
+
+// FindBrowser 查找本机已安装的 Chromium 内核浏览器（优先 Edge，其次 Chrome）。
+// 先查常见安装路径，找不到再查注册表（仅 Windows）；返回空字符串表示没找到。
+func FindBrowser() (path, name string) {
+	if p, n := FindStandardBrowser(); p != "" {
+		return p, n
+	}
+	return FindRegistryBrowser()
+}
+
+func browserFileExists(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && !fi.IsDir()
 }
 
 // launchOptions 是启动浏览器所需的参数。

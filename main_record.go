@@ -153,6 +153,12 @@ func cmdRecord(args []string, gf globalFlags) error {
 		fmt.Println("提示: 下播后如果站点提供回放，先用同步刷新详情，再用 bit_fan replay --list 查看、bit_fan replay ID/--all 补下载。")
 		return nil
 	}
+	if !*direct {
+		if strings.TrimSpace(*browser) != "" {
+			gf.browser = strings.TrimSpace(*browser)
+		}
+		gf.browser = ensureBrowser(gf)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -172,7 +178,7 @@ func cmdRecord(args []string, gf globalFlags) error {
 
 	var failed int
 	for _, t := range targets {
-		outcome, err := recordTarget(ctx, gf, t, *direct, *browser, *replayWait, *keepRec)
+		outcome, err := recordTarget(ctx, gf, t, *direct, gf.browser, *replayWait, *keepRec)
 		if err != nil {
 			failed++
 			fmt.Println("[warn] 录制失败:", err)
@@ -207,6 +213,7 @@ func offerRecord(gf globalFlags) {
 		fmt.Println("当前不是交互环境，已跳过录制（可用 bit_fan record 手动录制）。")
 		return
 	}
+	gf.browser = ensureBrowser(gf)
 	ans, err := readLine("是否录制这场直播？(y/n): ")
 	if err != nil {
 		return

@@ -307,7 +307,7 @@ func printUsage() {
                     之后不带参数启动（含双击 exe）就按它来
   --interval DUR    保活监控的同步间隔，例如 1m / 30s（默认 3m，仅保活时有效）
   --no-record       关闭自动录制（保活监控时不再自动录开播）
-  --browser PATH    指定录制用的浏览器可执行文件（默认自动查找 Edge / Chrome）
+  --browser PATH    指定录制用的浏览器可执行文件（默认自动查找 Edge / Chrome，找到后记录）
   --set-groupchats  只管理聊天室的拉取设置：不抓取任何内容，列出各 FC 的聊天室
                     （[x] = 拉取，[ ] = 不拉取），方向键 + 空格切换，回车保存
   --clean-non-owner 清理本地已有的其他成员聊天记录与对应图片/视频文件（保留 fc 主与本人；确认后执行）
@@ -331,7 +331,8 @@ func printUsage() {
                           --keep-recording 补抓到完整回放后仍保留直播期间的录制
 
 录制说明:
-  直播中 · Agora WebRTC 实时流 → 用本机 Edge / Chrome 无头模式录制（自动查找，无需安装依赖）
+  直播中 · Agora WebRTC 实时流 → 用本机 Edge / Chrome 无头模式录制（自动查找并记录，无需安装依赖）
+                                 查找顺序: --browser > 已记录路径（启动时校验）> 常见安装路径 > 注册表
                                  电台场次录音频（m4a），视频场次同时录音视频（webm）
   已下播 · 有回放              → 回放直链直接下载（失败自动重取新签名重试，可断点续传）
                                  视频型回放的 Vimeo 播放页走 yt-dlp + ffmpeg 合并 mp4
@@ -818,6 +819,10 @@ func cmdLive(args []string, gf globalFlags) error {
 	defer dal.Close()
 	maybeOfferOwnerOnlyCleanup()
 
+	if !gf.noRecord {
+		// 启动时静默检查已记录的浏览器是否还在原位；不在或尚未记录则重新查找。
+		gf.browser = ensureBrowser(gf)
+	}
 	rec := newAutoRecorder(gf)
 	defer rec.Close()
 	rec.Watch(*poll)

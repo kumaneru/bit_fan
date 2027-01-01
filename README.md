@@ -63,7 +63,7 @@ bitfan.id 的离线同步工具：登录一次即可长期使用，把关注的 
 | `--save` / `-save` | 把本次的 `--live` / `--no-live` 或 `--owner-only` / `--no-owner-only` 写进 `config.yaml`，之后不带参数启动就按它来 |
 | `--interval 1m` | 保活间隔，配合 `--live` 使用；非保活路径传它会报错 |
 | `--no-record` | 关闭自动录制（保活监控时不再自动录开播） |
-| `--browser PATH` | 指定录制用的浏览器可执行文件（默认自动查找 Edge / Chrome） |
+| `--browser PATH` | 指定录制用的浏览器可执行文件（默认自动查找 Edge / Chrome：常见安装路径 → 注册表；找不到会立即提示） |
 | `--set-groupchats` | 只管理聊天室拉取设置（`[x]` 拉取 / `[ ]` 不拉取），不抓消息与記事 |
 | `--clean-non-owner` | 清理本地已有的其他成员聊天记录与对应图片/视频文件（保留 fc 主与本人；执行前确认一次，纯本地操作） |
 | `--debug` | 打印请求与 SQL 日志 |
@@ -155,7 +155,7 @@ owner_only: false                  # true = 聊天室只保存 fc 主与自己�
 - 收尾时会自检一遍：分段序号有跳变、丢段或解码失败都会打印出来，便于判断文件是否完整。
 - 浏览器录制链路可用 `BITFAN_RECORD_E2E=1 go test ./recorder -run TestRecordPageTransport -v`
   在本机自查（用一张合成音视频的测试页，不需要真实直播）。
-- 找不到浏览器时录制会明确报错并跳过，不影响同步。
+- 浏览器自动查找与记录：优先 `--browser` 指定；否则在保活 / `live` / `record` 启动时静默检查已记录的浏览器是否还在原位，在就直接用、不在就重新查找：先查常见安装路径（`ProgramFiles` / `LOCALAPPDATA` 等，Edge 优先于 Chrome），找不到会提示并查询 Windows 注册表（App Paths / StartMenuInternet）；找到后记录路径，都找不到会立即提示“找不到可用浏览器”，不会等录制启动超时。找不到浏览器时录制会明确报错并跳过，不影响同步。
 
 **补下载回放**
 
