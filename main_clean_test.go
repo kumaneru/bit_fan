@@ -167,6 +167,23 @@ func TestOwnerOnlyTransitionCleanupNoOnce(t *testing.T) {
 	}
 }
 
+// TestOwnerOnlyTransitionSkippedWhenOverriddenOff 确认 config 开着但本轮 --no-owner-only 时不提示清理。
+func TestOwnerOnlyTransitionSkippedWhenOverriddenOff(t *testing.T) {
+	setupCleanupFixture(t, true, "y\n")
+	off := false
+	config.ApplyOverrides(config.Overrides{OwnerOnly: &off})
+	if err := dal.SetState(ownerOnlySeenKey, "0"); err != nil {
+		t.Fatalf("SetState: %v", err)
+	}
+	maybeOfferOwnerOnlyCleanup()
+	if n := dal.CountContents(1); n != 3 {
+		t.Fatalf("--no-owner-only 本轮不应触发清理，得到 %d 条", n)
+	}
+	if v, ok, _ := dal.GetState(ownerOnlySeenKey); !ok || v != "0" {
+		t.Fatalf("跳过时应保留原状态 0，得到 %q ok=%v", v, ok)
+	}
+}
+
 // TestOwnerOnlyTransitionNonInteractive 确认非交互运行不询问、不清理、也不标记已询问。
 func TestOwnerOnlyTransitionNonInteractive(t *testing.T) {
 	setupCleanupFixture(t, true, "")

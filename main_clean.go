@@ -61,6 +61,10 @@ func maybeOfferOwnerOnlyCleanup() {
 		_ = dal.SetState(ownerOnlySeenKey, "0")
 		return
 	}
+	// 本轮用 --no-owner-only 临时关闭时不要提示清理（与本次选择矛盾）。
+	if !config.OwnerOnlyMode() {
+		return
+	}
 	if v, ok, err := dal.GetState(ownerOnlySeenKey); err == nil && ok && v == "1" {
 		return
 	}
